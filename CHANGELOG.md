@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Prevent queued HFP commands, including `ATA`, from being lost when the event
+  loop delays completion beyond the RFCOMM writer's polling timeout. Retain the
+  pending queue read until delivery or shutdown, with a deterministic regression
+  test for the command-loss race.
+- Document phone-side pairing, handset replacement, MAC/SIM settings, and
+  restarting both routing consumers after caller-route changes. Enrollment and
+  installer environment migration remove the unused `HFP_PHONE_DEFAULT_ADDRESS`
+  setting and retain the canonical `HFP_PHONE_ADDRESS`.
+- Record verified incoming WhatsApp voice calling on a Samsung Galaxy S26 Ultra,
+  including automatic answering, Gemini Live conversation, and two-way SCO audio.
+
 - Breaking fresh-install layout: the daemon uses a non-editable wheel in a
   versioned `.venv-<id>`, selected through `.venv`. Add optional combined Hermes
   setup and `setup/update.py` with read-only checks, explicit host-Python changes,

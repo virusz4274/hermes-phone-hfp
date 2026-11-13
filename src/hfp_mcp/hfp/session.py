@@ -378,28 +378,39 @@ class RFCOMMThread(threading.Thread):
             self._post_sentinel_once()
 
     def _writer_loop(self) -> None:
-        while not self._stop_event.is_set():
-            future = asyncio.run_coroutine_threadsafe(
-                self._command_queue.get(), self._loop
-            )
-            try:
-                cmd_bytes = future.result(timeout=0.5)
-            except concurrent.futures.TimeoutError:
-                future.cancel()
-                continue
-            except (concurrent.futures.CancelledError, RuntimeError):
-                break
-            if not isinstance(cmd_bytes, bytes):
-                log.error("RFCOMM writer rejected non-bytes command")
-                continue
-            try:
-                self._sock.sendall(cmd_bytes)
-            except OSError as exc:
-                if not self._stop_event.is_set():
-                    log.error("RFCOMM send error: %s", exc)
-                self._stop_event.set()
-                self._close_socket()
-                break
+        pending_get = None
+        try:
+            while not self._stop_event.is_set():
+                if pending_get is None:
+                    pending_get = asyncio.run_coroutine_threadsafe(
+                        self._command_queue.get(), self._loop
+                    )
+                try:
+                    cmd_bytes = pending_get.result(timeout=0.5)
+                except concurrent.futures.TimeoutError:
+                    # The get may already have consumed a command while its
+                    # result is still crossing threads. Keep waiting for that
+                    # same result so an idle polling timeout cannot lose it.
+                    continue
+                except (concurrent.futures.CancelledError, RuntimeError):
+                    break
+                pending_get = None
+                if self._stop_event.is_set():
+                    break
+                if not isinstance(cmd_bytes, bytes):
+                    log.error("RFCOMM writer rejected non-bytes command")
+                    continue
+                try:
+                    self._sock.sendall(cmd_bytes)
+                except OSError as exc:
+                    if not self._stop_event.is_set():
+                        log.error("RFCOMM send error: %s", exc)
+                    self._stop_event.set()
+                    self._close_socket()
+                    break
+        finally:
+            if pending_get is not None:
+                pending_get.cancel()
 
     def stop(self) -> None:
         self._stop_event.set()

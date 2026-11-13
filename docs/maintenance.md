@@ -89,6 +89,12 @@ Keep optional environment settings commented out with their explanations so they
 
 Comment-only edits need no service restart. After changing active values, restart the affected daemon/Hermes gateways when calls and background tasks are idle. Validate routing with `hfp-mcp route validate`, then use `hfp-mcp phone status` and `hfp-mcp doctor` to check readiness.
 
+Caller-route changes require restarting both the HFP daemon and each affected
+Hermes gateway: both keep routing configuration in memory. Restarting only the
+daemon can leave the gateway rejecting caller bindings with `caller route
+mismatch`. Use `hermes gateway restart` for the appropriate Hermes home/profile
+and let its activity guard finish or refuse active work before retrying calls.
+
 ## Branches and package versions
 
 Use `main` as the source for installs and fixes. The `development` branch may be

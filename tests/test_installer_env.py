@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 
 _HELPER_PATH = Path(__file__).resolve().parents[1] / "setup" / "render_hfp_env.py"
 _SPEC = importlib.util.spec_from_file_location("render_hfp_env", _HELPER_PATH)
@@ -74,6 +76,34 @@ def test_unversioned_environment_does_not_gain_obsolete_settings():
     assert "HFP_MCP_DAEMON_URL=http://127.0.0.1:9000/mcp" in rendered
     for obsolete in ("HFP_PHONE_MCP_TOKEN", "HFP_PHONE_MCP_URL", "HFP_PHONE_STATUS_URL"):
         assert obsolete not in rendered
+
+
+@pytest.mark.parametrize("marker", ("", "# hfp-mcp migration-version=2\n"))
+def test_environment_migration_removes_unused_phone_alias(marker):
+    retained = (
+        "# Operator settings\n"
+        "HFP_MCP_HOST=127.0.0.1\n"
+        f"HFP_MCP_BEARER_TOKEN={'t' * 48}\n"
+        "HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n"
+        "HFP_AT_DIAL_TIMEOUT_SECONDS=15\n"
+        'HFP_GEMINI_API_KEY="provider-secret"\n'
+    )
+    content = (
+        marker + retained
+        + "HFP_PHONE_DEFAULT_ADDRESS=11:22:33:44:55:66\n"
+        + "HFP_PHONE_DEFAULT_ADDRESS=22:33:44:55:66:77\n"
+    )
+
+    migrated, changed = render_hfp_env.migrate_env_content(content, "phone.example")
+
+    assert changed is True
+    assert "HFP_PHONE_DEFAULT_ADDRESS" not in migrated
+    assert retained in migrated
+    if marker:
+        assert migrated == marker + retained
+    repeated, changed_again = render_hfp_env.migrate_env_content(migrated, "phone.example")
+    assert changed_again is False
+    assert repeated == migrated
 
 
 def test_migrate_env_content_adds_missing_newer_defaults():
@@ -201,4 +231,4 @@ def test_installer_verifies_daemon_liveness_and_user_local_hermes():
 
     assert 'hfp-mcp" wait-live --timeout 90' in script
     assert "setup/install_hermes.py" in script
-    assert "HFP_PHONE_DEFAULT_ADDRESS" not in script  # atomic helper owns both keys
+    assert "HFP_PHONE_DEFAULT_ADDRESS" not in script

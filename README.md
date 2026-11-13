@@ -5,6 +5,10 @@ See [compatibility](docs/compatibility.md) and
 
 Turn your Hermes Agent into a virtual phone call assistant and office secretary using your paired mobile phone over Bluetooth HFP. Powered by Gemini Live for low-latency, bidirectional conversational voice (with classic STT/TTS fallback), Hermes Phone lets you and your callers interact with Hermes naturally over standard cellular phone calls.
 
+Incoming WhatsApp voice calls have also been verified over HFP on a Samsung Galaxy
+S26 Ultra. See [call-type verification](docs/compatibility.md#call-type-verification)
+for the tested setup and scope.
+
 ### What you can do
 - **Personal assistant:** Call Hermes to manage tasks and use your configured tools with normal approval safeguards. Calendar lookup and booking require an installed, authorized Hermes integration.
 - **Receptionist routes:** Admit known or guest callers with isolated memory and explicitly permitted tools. Message delivery and appointment booking require caller-aware integrations; a built-in message-taking tool and owner inbox remain planned.
@@ -91,7 +95,7 @@ Run on the Linux host to manage routing, health, and phone enrollment:
 - `hfp-mcp route validate` / `explain <number>`: Test phone number normalization and rule matching.
 - `hfp-mcp caller inspect` / `forget`: Review or clear stored notes for a given caller.
 - `hfp-mcp transcript list` / `show`: View or export retained call transcripts.
-- `hfp-mcp enroll`: Open a time-bounded Bluetooth pairing window to connect a new handset.
+- `hfp-mcp enroll`: Pair a handset on the Pi through the daemon's Bluetooth agent, save its MAC, and restart the daemon. See [pairing and replacing a phone](docs/install.md#pair-a-phone) for the phone-side steps.
 - `hfp-mcp-server --transport stdio`: Stdio proxy to the running daemon for local MCP clients.
 
 Calendar, booking, and custom business workflows are supplied by standard Hermes skills and integrations. Restricted callers only have access to tools that enforce caller ownership; see the [registration contract](docs/phone-routing.md#integrations).

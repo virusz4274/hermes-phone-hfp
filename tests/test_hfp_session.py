@@ -1,6 +1,7 @@
 """Tests for active-session call-state dispatch."""
 
 import asyncio
+import concurrent.futures
 import errno
 import socket
 import threading
@@ -330,6 +331,66 @@ async def test_rfcomm_thread_owns_io_closes_and_remains_joinable():
     assert not thread.is_alive()
     assert owned.fileno() == -1
     assert await asyncio.wait_for(state._at_event_queue.get(), timeout=1.0) is None
+
+
+@pytest.mark.asyncio
+async def test_rfcomm_writer_preserves_consumed_command_across_poll_timeout(monkeypatch):
+    poll_timed_out = threading.Event()
+
+    class DelayedCompletionQueue(asyncio.Queue):
+        first = True
+
+        async def get(self):
+            command = await super().get()
+            if self.first:
+                self.first = False
+                # Hold the event loop after consuming ATA, before the Task's
+                # result reaches the writer's concurrent Future. Release it
+                # only once the writer has observed a real polling timeout.
+                asyncio.get_running_loop().call_soon(poll_timed_out.wait, 2.0)
+            return command
+
+    run_threadsafe = asyncio.run_coroutine_threadsafe
+
+    class ObservedFuture:
+        def __init__(self, future):
+            self.future = future
+
+        def result(self, timeout):
+            try:
+                return self.future.result(timeout=timeout)
+            except concurrent.futures.TimeoutError:
+                poll_timed_out.set()
+                raise
+
+        def cancel(self):
+            return self.future.cancel()
+
+    monkeypatch.setattr(
+        asyncio, "run_coroutine_threadsafe",
+        lambda coroutine, loop: ObservedFuture(run_threadsafe(coroutine, loop)),
+    )
+    state = await _broker_state()
+    commands = DelayedCompletionQueue()
+    owned, peer = socket.socketpair()
+    peer.settimeout(2.0)
+    thread = RFCOMMThread(state, owned, command_queue=commands, generation=7)
+    commands.put_nowait(b"ATA\r")
+    thread.start()
+    try:
+        assert await _blocking_call(peer.recv, 64) == b"ATA\r"
+        assert poll_timed_out.is_set()
+        commands.put_nowait(b"AT+CLCC\r")
+        assert await _blocking_call(peer.recv, 64) == b"AT+CLCC\r"
+    finally:
+        thread.stop()
+        await _blocking_call(thread.join, 2.0)
+        peer.close()
+    assert not thread.is_alive()
+    assert thread._writer is not None and not thread._writer.is_alive()
+    await asyncio.sleep(0)
+    commands.put_nowait(b"AFTER-STOP\r")
+    assert await asyncio.wait_for(commands.get(), timeout=1.0) == b"AFTER-STOP\r"
 
 
 @pytest.mark.asyncio

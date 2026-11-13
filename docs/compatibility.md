@@ -53,6 +53,24 @@ BlueZ/WirePlumber versions, Hermes commit, voice backend, incoming/outgoing call
 interruption, hangup/reconnect and restart behavior. Do not include caller IDs,
 Bluetooth addresses, transcripts, or credentials in public reports.
 
+## Call-type verification
+
+On 2026-11-14, the operator confirmed ordinary cellular calling in this
+installation, and two incoming WhatsApp voice calls were verified on a Samsung
+Galaxy S26 Ultra running Android 17 (operator-reported). Captures confirmed
+incoming call signaling and caller ID, successful `ATA` answering, active call
+state, and Bluetooth SCO traffic in both directions. Gemini Live ran during both
+calls, and the operator confirmed successful conversation. These checks used the
+RFCOMM command-writer fix that preserves queued commands across polling timeouts.
+
+The Linux host used kernel `6.18.60+rpt-rpi-v8`, BlueZ `5.82-1.1+rpt2`,
+WirePlumber `0.5.8-2`, CVSD audio, and Hermes checkout
+`2862fb0433a46db1cbb7aae85a28f0816d0e0bb7`. The exact controller chipset,
+One UI version, and WhatsApp build were not recorded. This verifies incoming
+WhatsApp calls on this setup; outgoing WhatsApp dialing and other handset/app
+combinations remain unverified. Caller routing and permissions apply to these
+calls just as they do to cellular calls.
+
 Automatic call memory uses Hermes's `agent.auxiliary_client.async_call_llm` under
 the routed profile scope, with no action tools. The bridge advertises
 `call_memory_closeout` only when that interface exists. Provider availability and

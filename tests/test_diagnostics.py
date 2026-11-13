@@ -6,7 +6,11 @@ def test_enrollment_uses_daemon_agent_and_configures_exact_phone(monkeypatch, tm
     calls = []
     gate_events = []
     env_path = tmp_path / "hfp-mcp.env"
-    env_path.write_text("HFP_MCP_HOST=127.0.0.1\n", encoding="utf-8")
+    env_path.write_text(
+        "HFP_MCP_HOST=127.0.0.1\n"
+        "HFP_PHONE_DEFAULT_ADDRESS=11:22:33:44:55:66\n",
+        encoding="utf-8",
+    )
     env_path.chmod(0o600)
 
     monkeypatch.setenv("HFP_MCP_ENV_FILE", str(env_path))
@@ -44,7 +48,7 @@ def test_enrollment_uses_daemon_agent_and_configures_exact_phone(monkeypatch, tm
     ) in calls
     content = env_path.read_text(encoding="utf-8")
     assert "HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF" in content
-    assert "HFP_PHONE_DEFAULT_ADDRESS=AA:BB:CC:DD:EE:FF" in content
+    assert "HFP_PHONE_DEFAULT_ADDRESS" not in content
 
 
 def test_replacement_enrollment_ignores_preexisting_sole_pairing(monkeypatch):

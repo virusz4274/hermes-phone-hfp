@@ -58,16 +58,67 @@ configuration backup location. See [recovery](maintenance.md#recovering-a-failed
 
 The daemon is a systemd **user service**. The installer enables it and enables user lingering, so it starts at boot without an interactive login. Manage it with `systemctl --user`; there is no second HFP system service to start.
 
-Pair your mobile phone if the installer did not adopt an already paired phone:
+### Pair a phone
+
+Bluetooth pairing is managed by the Pi's HFP daemon and BlueZ, the Linux Bluetooth
+service. Run enrollment on the Pi as the service user. The Hermes plugin uses the
+enrolled phone through the daemon; it has no dedicated pairing tool.
+
+If the installer did not adopt an already paired phone, open a pairing window
+while no call is active:
 
 ```bash
 .venv/bin/hfp-mcp enroll --timeout 180
+```
+
+While that command is running:
+
+1. Open the phone's Bluetooth settings and scan for devices.
+2. Select the Pi's Bluetooth name. It usually matches its hostname; `bluetoothctl show` on the Pi displays the name under `Alias`.
+3. Confirm the pairing prompt on the phone. The daemon accepts the Pi's side automatically.
+4. In the paired device's settings, enable **Calls**, **Phone calls**, or **Call audio**, depending on the phone.
+
+The first device requesting pairing claims the enrollment window. Enrollment
+checks that it is a paired HFP phone, marks it trusted, saves its MAC as
+`HFP_PHONE_ADDRESS` in `~/.config/hfp-mcp.env`, and restarts `hfp-mcp.service`.
+Discovery and pairing close when enrollment finishes or its timeout expires.
+The timeout may be set between 30 and 600 seconds.
+
+After enrollment completes, check the daemon and handset:
+
+```bash
 .venv/bin/hfp-mcp doctor
 ```
 
-Follow the enrollment instructions and enable call audio for this Bluetooth connection on the phone. The phone supplies cellular service; its Bluetooth address identifies the handset, while caller numbers select Hermes profiles.
+BlueZ stores the Bluetooth bond and keys. `HFP_PHONE_ADDRESS` selects which
+bonded handset the daemon accepts; entering a MAC alone does not pair a phone.
+Reconnecting an enrolled handset does not require another enrollment window.
 
-The installer creates `~/.config/hfp-mcp.env` from [the current environment example](../setup/hfp-mcp.env.example). `HFP_MCP_DAEMON_URL` is the URL used by MCP clients and Hermes owner tools; they share `HFP_MCP_BEARER_TOKEN`, so a second phone-plugin control token is unnecessary. Set `HFP_PHONE_SELF_NUMBER` there to the cellular number of the paired handset to prevent accidental calls to itself. Set `HFP_ADAPTER_ADDRESS` if multiple Bluetooth adapters are attached.
+To replace the handset, wait until calls are idle, turn off Bluetooth on the old
+phone, and repeat these steps with the new phone. Turning off the old phone
+prevents its reconnection from claiming the enrollment window. Enrollment
+selects one phone for the daemon and preserves existing Bluetooth bonds. If the
+new handset has a different SIM number, update `HFP_PHONE_SELF_NUMBER` before
+making outgoing calls and restart the daemon after editing its environment.
+
+### Phone address and environment
+
+The installer creates `~/.config/hfp-mcp.env` from [the current environment example](../setup/hfp-mcp.env.example).
+
+| Setting | Purpose |
+| --- | --- |
+| `HFP_PHONE_ADDRESS` | The selected phone's Bluetooth MAC; saved by enrollment. |
+| `HFP_ADAPTER_ADDRESS` | The Pi's Bluetooth adapter MAC; set only when multiple adapters are attached. |
+| `HFP_PHONE_SELF_NUMBER` | The paired handset's cellular number; prevents accidental calls to itself. |
+| `HFP_AT_DIAL_TIMEOUT_SECONDS` | Seconds to wait for an outgoing dial acknowledgement, from 1 to 60; default 15. This is separate from the pairing timeout. |
+
+Enrollment and installer environment migration remove obsolete
+`HFP_PHONE_DEFAULT_ADDRESS` entries.
+Only `HFP_PHONE_ADDRESS` selects the handset. Caller phone numbers in the routing
+YAML select Hermes profiles and permissions separately from the Bluetooth MAC.
+
+`HFP_MCP_DAEMON_URL` is the URL used by MCP clients and Hermes owner tools; they
+share `HFP_MCP_BEARER_TOKEN`, so a second phone-plugin control token is unnecessary.
 
 Optional settings stay visible as commented lines (`#HFP_...=...`) with short explanations. They are inactive until you remove the leading `#` and set a suitable value. Edit an existing active assignment instead of adding a duplicate. An absent option remains configurable later; leaving it absent or commented uses its default when one exists. Keep the model-specific guidance, timeout ranges and retention notes alongside the options.
 
