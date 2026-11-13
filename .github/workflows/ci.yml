@@ -27,8 +27,10 @@ jobs:
       - name: Validate shell syntax
         run: bash -n setup/install.sh
 
-  # Native imports and wheel environments on supported host Python minors.
+  # Validate the full native matrix before merge (and on manual runs). A main
+  # push already passed this matrix as a PR, so avoid repeating six runner jobs.
   native-runtime:
+    if: github.event_name != 'push'
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     timeout-minutes: 20
