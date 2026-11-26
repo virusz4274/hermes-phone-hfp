@@ -145,6 +145,25 @@ completed_acceptance:
       references:
       - docs/hermes-owner-flow-verification-2026-10-08.md
       - tests/test_phone_workflows.py
+  - id: TASK-01-A5
+    scenario: Replay an identical reschedule request, reuse its ID with changed arguments, and move a
+      terminal request.
+    expected: Replay returns the original receipt; changed arguments and terminal targets are rejected
+      without another job or dial.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Use temporary WorkflowStore state and the existing tests/test_phone_workflows.py
+        manager/FakeJobs fixtures to reschedule, replay, change the same request payload, and try seven
+        terminal/nonpending states.
+      result: 'Passed on 2026-11-27: exact replay returned the original receipt, changed arguments conflicted,
+        and all seven nonpending states refused rescheduling. One job and zero call attempts remained.
+        No actual native jobs, calls, messages or providers were exercised.'
+      tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source functionality only; not a deployment
+        or live-provider check.
+      references:
+      - tests/test_phone_workflows.py
+      - src/hfp_mcp/phone_workflows.py
   progress_note_at_archive: Native implementation and scoped deployment exist; QOL-01 and the remaining
     exact acceptance scenarios prevent item completion. Live delivery is tracked separately in LIVE-03.
 - item_id: TASK-02
@@ -185,6 +204,24 @@ completed_acceptance:
       references:
       - docs/demo-readiness-2026-10-07.md
       - tests/test_callback_rescheduling.py; tests/test_reminders.py; tests/test_phone_tasks.py
+  - id: TASK-02-A3
+    scenario: Lose read-back after a successful native write and later reconcile.
+    expected: Retain an unverified outcome until inspection resolves it; do not create a second operation
+      or call.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Run test_restart_reconciles_verified_move_without_replaying_call and an isolated
+        temporary WorkflowStore/FakeJobs probe that commits a move then loses its response, reconciles,
+        and replays the original operation.
+      result: 'Passed on 2026-11-27: the unconfirmed move stayed held until reconciliation, then returned
+        the verified existing job receipt. One operation/job and zero call attempts remained. The existing
+        208-test task/workflow regression run also passed.'
+      tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source functionality only; not a deployment
+        or live-provider check.
+      references:
+      - tests/test_phone_workflows.py
+      - src/hfp_mcp/phone_workflows.py
   progress_note_at_archive: Current schedule receipts and outcome reports are implemented. Exact cross-surface
     failure/read-back scenarios remain pending rather than inheriting former two-schedule passes.
 - item_id: WORKFLOW-01
@@ -471,6 +508,32 @@ completed_acceptance:
       references:
       - docs/demo-readiness-2026-10-07.md
       - docs/demo-readiness-2026-10-07.md
+- item_id: QOL-01
+  title: Configuration validation
+  kind: implementation
+  item_status_at_archive: pending
+  requirements_at_archive:
+  - Reject invalid or unknown owned phone configuration with actionable, secret-free field errors.
+  - Preserve valid existing configurations, unrelated root sections, and optional disabled routing.
+  acceptance:
+  - id: QOL-01-A3
+    scenario: Load current examples and a missing optional default configuration.
+    expected: Valid examples retain behavior; optional absence explicitly reports routing disabled.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Load setup/phone.example.yaml in an isolated environment; point the optional
+        default configuration at a missing temporary file; exercise RoutingConfig resolve/explain and
+        CLI route validate/explain.
+      result: Passed on 2026-11-27. The example preserves documented route/profile/policy/continuity/voice
+        values; absent optional configuration reports routing disabled. Explicit missing --config and
+        unknown-key/region gaps remain open.
+      tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source functionality only; not a deployment
+        or live-provider check.
+      references:
+      - setup/phone.example.yaml
+      - src/hfp_mcp/routing.py
+      - src/hfp_mcp/phone_cli.py
 superseded_acceptance:
 - item_id: TASK-01
   records:
@@ -677,3 +740,450 @@ superseded_acceptance:
       verification: live
       status: pending
       evidence: []
+last_reviewed_on: '2026-11-27'
+reviews:
+- source_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380
+  review_date: '2026-11-27'
+  result: Rechecked actual source, existing targeted tests and isolated behavior probes. Archived QOL-01-A3,
+    TASK-01-A5 and TASK-02-A3; partial workflows and unverified cases remain active.
+  targeted_test_results:
+  - 208 task/workflow tests passed
+  - 106 owner/memory/transcript tests passed
+  - 97 configuration/diagnostic/voice tests passed
+  scope: These are separate scoped runs, not a claim of distinct-test counts or live deployment/provider
+    acceptance.
+scope_reconciliations:
+- item_id: QOL-01
+  acceptance_id: QOL-01-A2
+  previous:
+    id: QOL-01-A2
+    scenario: Parse auto_answr:false, an invalid region with no routes, malformed nested structures, and
+      duplicate keys.
+    expected: Reject each with the relevant field/type error; do not silently use a behavioral default.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: QOL-01-A2
+    scenario: Parse unknown owned keys such as auto_answr:false, an invalid region with no routes, and
+      remaining malformed nested configuration values.
+    expected: Reject each remaining invalid field/type with actionable errors rather than silently taking
+      a default. Existing duplicate-key rejection and valid/default configuration behavior must keep working.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: TASK-01
+  acceptance_id: TASK-01-A4
+  previous:
+    id: TASK-01-A4
+    scenario: Remove the native job or inspect a legacy pending daemon callback during upgrade.
+    expected: Missing jobs remain unverified; legacy pending callbacks cannot fire or migrate implicitly.
+      No independent five-minute daemon timer is restored.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: TASK-01-A4
+    scenario: Remove the primary native job, then inspect its workflow status and receipt and attempt
+      rescheduling.
+    expected: The missing job is unverified consistently across views; no verified scheduled receipt,
+      replacement job or call attempt is created. Keep existing safe reschedule refusal and archived legacy
+      holding.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: WORKFLOW-01
+  acceptance_id: WORKFLOW-01-A6
+  previous:
+    id: WORKFLOW-01-A6
+    scenario: Exercise missing native capabilities, model/observation timeouts, report-only recovery after
+      a dead worker, and legacy pending-job upgrade.
+    expected: Require guidance or safe report-only recovery without redial/decision replay; hold legacy
+      pending calls and retain terminal history. Record complete scenario-specific automated evidence.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: WORKFLOW-01-A6
+    scenario: Exercise the remaining missing-native-capability, in-flight model/decision-run timeout and
+      report-only dead-worker recovery scenarios.
+    expected: Require safe guidance or report-only recovery without redial, decision replay or uncertain-delivery
+      replay. Preserve the already verified observation timeout, expired pre-admission deadline and legacy
+      callback holding.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: TASK-03
+  acceptance_id: TASK-03-A1
+  previous:
+    id: TASK-03-A1
+    scenario: Submit a new request with unrelated old notes and a subsequent correction.
+    expected: Task labels, actual delegated arguments, and acknowledgement data follow the new request
+      and same logical task.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: TASK-03-A1
+    scenario: Submit a new request with unrelated old notes, then correct its text and requested task
+      label on the same logical task.
+    expected: Persisted/public labels and acknowledgement data follow the corrected request. Preserve
+      existing correct delegated text, one-run steering and unrelated-notes isolation.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OWNER-01
+  acceptance_id: OWNER-01-A5
+  previous:
+    id: OWNER-01-A5
+    scenario: Request messages before and after MSG-01 integration.
+    expected: Initially report unsupported message retrieval honestly; once available, read the same scoped
+      message records without a second store.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OWNER-01-A5
+    scenario: After MSG-01 integration, request message records through the existing owner lookup.
+    expected: Read the shared inbox records with the existing owner/profile scope and bounded lookup.
+      Keep the already verified unsupported-message rejection until that integration is available.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OWNER-02
+  acceptance_id: OWNER-02-A1
+  previous:
+    id: OWNER-02-A1
+    scenario: Correct or consolidate notes containing dated provenance and uncertainty.
+    expected: Preserve unrelated relevant facts and attribution; commit only against the current revision
+      and refresh permitted live context.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OWNER-02-A1
+    scenario: Request correction or consolidation through the explicit owner voice workflow for a selected
+      caller.
+    expected: Preserve unrelated relevant facts and attribution; commit only against the current revision
+      and refresh permitted live context.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OWNER-02
+  acceptance_id: OWNER-02-A3
+  previous:
+    id: OWNER-02-A3
+    scenario: Race a removal/clear with owner edits and in-flight closeout checkpoints, including restart.
+    expected: Conflicting writes fail safely and stale extraction cannot restore removed/forgotten facts.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OWNER-02-A3
+    scenario: Race the new owner workflow removal/clear with owner edits and closeout checkpoints, including
+      restart, while reusing existing revision/generation guards.
+    expected: Conflicting writes fail safely and stale extraction cannot restore removed/forgotten facts.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: REPORT-01
+  acceptance_id: REPORT-01-A1
+  previous:
+    id: REPORT-01-A1
+    scenario: Request a whole-discussion follow-up from a long call with several transcript pages.
+    expected: Include material requested details/examples/constraints and source call; process every page
+      with bounded reads and explicit finalization state.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: REPORT-01-A1
+    scenario: Request automatic authorized post-call handoff from a long finalized transcript with several
+      pages.
+    expected: Orchestrate existing bounded paged reads to include requested details/examples/constraints
+      and the exact source call, with explicit finalization state and no silent page loss.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OFFICE-02
+  acceptance_id: OFFICE-02-A2
+  previous:
+    id: OFFICE-02-A2
+    scenario: Record a fact, an intention, an agreed commitment, and reported versus verified completion.
+    expected: Records preserve distinctions and source metadata; no task is created merely by saving notes.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OFFICE-02-A2
+    scenario: Distinguish an intention and reported versus externally verified completion for an existing
+      captured caller commitment.
+    expected: Reuse captured commitments, due dates and source evidence; new task/state integration preserves
+      reported-versus-verified distinctions and external receipts. Saving a fact or commitment in notes
+      does not implicitly create an external action.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+implemented_groundwork:
+- item_id: QOL-01
+  completed_scope:
+  - Duplicate YAML key rejection
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing duplicate-key regression passed in the 97-test configuration/operations/voice run.
+      The separate example/optional-default case is now archived as QOL-01-A3.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/settings.py
+    - tests/test_phone_routing.py
+- item_id: OPS-01
+  completed_scope:
+  - Doctor and authenticated gateway/capability checks
+  - Bounded checks and truthful provider-unverified reporting
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing preflight/doctor regressions passed in the 97-test scoped run; the unified owner
+      readiness schema is still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/preflight.py
+    - src/hfp_mcp/diagnostics.py
+    - tests/test_release_preflight.py
+- item_id: OPS-02
+  completed_scope:
+  - Package version, process identity and installer build metadata
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Static source inspection confirmed existing metadata; no loaded source revision/drift feature
+      or new runtime verification is claimed.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/server.py
+    - setup/runtime.py
+- item_id: OPS-03
+  completed_scope:
+  - Per-call metrics
+  - Multi-stream aggregation and bounded retention
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing server media metric and startup diagnostic tests passed in the 97-test scoped run.
+      The diagnostic report/export command remains unimplemented.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - tests/test_server_media_metrics.py
+    - tests/test_startup_diagnostics.py
+    - src/hfp_mcp/server.py
+- item_id: TASK-01
+  completed_scope:
+  - Legacy callback startup holding
+  - Safe refusal of rescheduling a missing primary job
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Seed temporary CallbackScheduler rows as scheduled, rescheduling and completed;
+      enter the real server.create_http_app router lifespan with external Bluetooth/controller/MCP wiring
+      stubbed. Verify the pending rows become held uncertain records, terminal history survives and no
+      legacy worker starts. Separately remove the FakeJobs primary job and attempt rescheduling.
+    result: A synthetic actual application-lifespan probe held old scheduled/rescheduling callbacks, retained
+      completed history and started no legacy timer. Missing-primary rescheduling refused with zero attempts,
+      but its public verification status is stale and remains active A4.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/server.py
+    - src/hfp_mcp/phone_workflows.py
+    - tests/test_callbacks.py
+- item_id: WORKFLOW-01
+  completed_scope:
+  - Observation-timeout owner review
+  - Already expired pre-admission decision-deadline review
+  - Missing run-identity refusal
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Use the existing tests/test_phone_workflows.py manager fixture to schedule/fire/admit
+      one temporary request. Set observation_deadline in the past, return unfinished observation and run
+      recover=True; repeat with connected outcome and expired decision_deadline. Assert owner review,
+      unchanged job/attempt counts and no model-client construction.
+    result: Temporary workflow probes requested owner review with no redial, new attempt/job or model-client
+      construction for observation timeout and an expired deadline. Other native capability, in-flight
+      timeout and dead-worker scenarios remain open.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_workflows.py
+    - tests/test_phone_workflows.py
+    - tests/test_deferred_run_identity.py
+- item_id: TASK-03
+  completed_scope:
+  - Current request separated from unrelated note context
+  - Correction text steered to the same existing run
+  - Task lifetime and wait-for-confirmation controls
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Connect PhoneController and PhoneConversation to the existing GatewayTasks fixture
+      through a temporary bridge facade. With unrelated brochure notes, submit the RAM request labelled
+      Check RAM; correct the same task to ping with requested label Ping PC. Inspect the actual delegated/steer
+      text, native run count and persisted/public label.
+    result: The combined temporary probe retained correct current request/correction text and one run,
+      but the public/persisted task label stayed stale. Existing lifetime/confirmation checks remain archived
+      regression obligations.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_controller.py
+    - src/hfp_mcp/phone_tasks.py
+    - tests/test_phone_tasks.py
+- item_id: OWNER-01
+  completed_scope:
+  - Scoped dated owner lookup and pagination
+  - Pre-inbox unsupported-message rejection
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing owner lookup and unsupported messages tests passed in the 106-test owner/memory run.
+      Only future inbox-record integration remains here.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/owner_lookup.py
+    - tests/test_owner_lookup.py
+- item_id: OWNER-02
+  completed_scope:
+  - Automatic targeted note correction and consolidation
+  - Revision/generation guards, forget protection and active note refresh
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: The 106-test owner/memory run covered automatic reconciliation, concurrent edits, forgotten-data/closeout
+      guards and restart protection. New explicit owner voice selection/confirmation wiring is still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - tests/test_note_reconciliation.py
+    - tests/test_owner_notes.py
+    - src/hfp_mcp/caller_context.py
+- item_id: REPORT-01
+  completed_scope:
+  - Durable transcripts and restart-safe pagination
+  - All-page private CLI export
+  - Basic attempt reports and native delivery
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: The 106-test owner/memory run covered transcript persistence/paging and existing owner operations.
+      Automated authorized finalized-transcript handoff and richer report assembly remain open.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_cli.py
+    - tests/test_transcripts.py
+    - src/hfp_mcp/phone_workflows.py
+- item_id: VOICE-01
+  completed_scope:
+  - Route-derived caller access facts and capability-gated tools
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing controller/voice note tests passed in the 97-test scoped run. Effective model/transcription/retention
+      facts and a number-versus-human explanation are still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_controller.py
+    - tests/test_voice_notes.py
+- item_id: OFFICE-01
+  completed_scope:
+  - Dated notes and scoped date-range history lookup
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing owner/history tests passed in the 106-test scoped run. The combined inbox/task/person
+      overview is not implemented.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/owner_lookup.py
+    - tests/test_owner_lookup.py
+- item_id: OFFICE-02
+  completed_scope:
+  - Caller-reported commitment extraction
+  - Due dates, evidence and deduplication
+  - Default workflow retry-hour rules
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: The 106-test owner/memory run covered commitment extraction and changed due dates. Contacts,
+      recipient-specific preferences/windows and external task/verified-completion state integration are
+      still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/call_memory.py
+    - tests/test_call_memory.py
+    - src/hfp_mcp/phone_workflows.py
+- item_id: OFFICE-03
+  completed_scope:
+  - Caller-aware integration registration and permission boundaries
+  scope_note: Existing extension infrastructure only; this does not establish a concrete receptionist/calendar/escalation
+    workflow.
+  evidence:
+  - command_or_procedure: Inspect register_caller_capability and existing caller/profile authorization
+      tests.
+    result: The registration and authorization boundary already exists. Planned concrete service adapters
+      and their workflow acceptance remain pending; no external booking or messaging was tested.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source inspection and existing regression
+      evidence only.
+    references:
+    - src/hfp_mcp/hermes_bridge.py
+    - docs/phone-routing.md
+    - tests/test_caller_context.py
+- item_id: INVEST-01
+  completed_scope:
+  - First-hello startup-buffer repair and basic historical incoming rehearsal
+  scope_note: Historical tested build only; current-build controlled latency comparison and live acceptance
+    are not completed by this record.
+  evidence:
+  - command_or_procedure: Read the recorded incoming first-hello rehearsal and preserve the existing startup-buffer
+      regression coverage.
+    result: The October 8 report records the operator confirming quick answering and response to the first
+      hello, with two call-specific timing traces. This is completed historical repair evidence, not a
+      new deployment or a controlled latency comparison.
+    tested_revision: Historical 2026-10-08 build identified in the cited report; not the current source/deployment.
+    references:
+    - docs/early-hello-fix-2026-10-08.md
+    - tests/test_startup_input.py

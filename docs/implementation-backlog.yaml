@@ -35,7 +35,7 @@ completed_record: docs/implementation-completed.yaml
 reconciled_on: '2026-11-27'
 items:
   - id: "QOL-01"
-    title: "Configuration validation"
+    title: Strict owned configuration errors
     kind: "implementation"
     priority: 1
     depends_on: []
@@ -48,8 +48,10 @@ items:
       - "src/hfp_mcp/phone_cli.py"
       - "tests/test_phone_routing.py"
     requirements:
-      - "Reject invalid or unknown owned phone configuration with actionable, secret-free field errors."
-      - "Preserve valid existing configurations, unrelated root sections, and optional disabled routing."
+    - Reject unknown owned configuration keys and invalid regions even with no routes, using actionable field/type
+      errors.
+    - Reject an explicitly missing --config path. Preserve the already verified optional-default behavior,
+      example configuration and duplicate-key rejection.
     acceptance:
     - id: QOL-01-A1
       scenario: Validate an explicitly missing --config path.
@@ -58,20 +60,18 @@ items:
       status: pending
       evidence: []
     - id: QOL-01-A2
-      scenario: Parse auto_answr:false, an invalid region with no routes, malformed nested structures, and
-        duplicate keys.
-      expected: Reject each with the relevant field/type error; do not silently use a behavioral default.
-      verification: automated
-      status: pending
-      evidence: []
-    - id: QOL-01-A3
-      scenario: Load current examples and a missing optional default configuration.
-      expected: Valid examples retain behavior; optional absence explicitly reports routing disabled.
+      scenario: Parse unknown owned keys such as auto_answr:false, an invalid region with no routes, and remaining
+        malformed nested configuration values.
+      expected: Reject each remaining invalid field/type with actionable errors rather than silently taking
+        a default. Existing duplicate-key rejection and valid/default configuration behavior must keep working.
       verification: automated
       status: pending
       evidence: []
     implementation_refs: []
     blocker: null
+    progress_note: Example/default-config acceptance QOL-01-A3 is archived. Duplicate-key rejection is implemented
+      groundwork. Remaining gaps are explicit missing paths, unknown keys, empty-route region validation and
+      remaining malformed-input diagnostics.
   - id: "QOL-02"
     title: "CLI failure handling and output modes"
     kind: "implementation"
@@ -113,7 +113,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: "OPS-01"
-    title: "Operational readiness"
+    title: Unified owner readiness view
     kind: "implementation"
     priority: 1
     depends_on:
@@ -127,8 +127,10 @@ items:
       - "src/hfp_mcp/diagnostics.py"
       - "src/hfp_mcp/hermes_bridge.py"
     requirements:
-      - "Expose authenticated readiness with local and per-endpoint states, observation times, reasons, and next actions."
-      - "Keep existing health endpoint semantics and distinguish local prerequisites from provider verification."
+    - Compose existing doctor, endpoint authentication and capability checks into structured authenticated
+      owner status with component states, observation times, reasons and next actions.
+    - Preserve existing health endpoint semantics, bounded checks and provider-unverified reporting; add safe
+      consistent CLI/owner/guest presentation rather than another probe implementation.
     acceptance:
     - id: OPS-01-A1
       scenario: Evaluate a running daemon with a disconnected handset, disabled routing, and unreachable or
@@ -155,7 +157,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: "OPS-02"
-    title: "Running daemon and plugin identity"
+    title: Loaded runtime revisions and source drift
     kind: "implementation"
     priority: 2
     depends_on:
@@ -170,8 +172,10 @@ items:
       - "src/hfp_mcp/hermes_bridge.py"
       - "src/hfp_mcp/hermes_compat.py"
     requirements:
-      - "Capture identity at startup and expose each runtime independently."
-      - "Detect editable source drift without treating current Git HEAD as loaded code."
+    - Add distinct daemon/plugin loaded-code revisions and source-drift detection captured at startup, reusing
+      existing package version, process identity and installation metadata.
+    - Keep unknown revision and wheel-without-Git behavior explicit, portable and secret-free; do not report
+      current checkout HEAD as loaded code.
     acceptance:
     - id: OPS-02-A1
       scenario: Start fake runtimes, modify runtime source or HEAD, and inspect identity before and after
@@ -197,7 +201,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: "OPS-03"
-    title: "Per-call diagnostic report and redacted export"
+    title: Diagnostic report command and redacted export
     kind: "implementation"
     priority: 2
     depends_on:
@@ -214,8 +218,10 @@ items:
       - "src/hfp_mcp/contracts.py"
       - "tests/test_server_media_metrics.py"
     requirements:
-      - "Expose hfp-mcp call diagnose for existing metrics with explicit missing/persistence states."
-      - "Provide safe support export and preserve private call authorization and diagnostic retention."
+    - Add call diagnose and redacted support export over the existing per-call metrics and multi-stream aggregates;
+      identify unavailable or nonpersistent data.
+    - Preserve ownership/retention, private output permissions and no-overwrite semantics; exclude secrets
+      and raw dialogue. Do not rebuild collection or infer Bluetooth packet loss from application queue counters.
     acceptance:
     - id: OPS-03-A1
       scenario: Diagnose a call spanning multiple streams, a no-output call, and a call after restart with
@@ -249,7 +255,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: TASK-01
-    title: Rescheduling replay and legacy-job acceptance
+    title: Missing native-job verification status
     kind: implementation
     priority: 1
     depends_on:
@@ -265,23 +271,15 @@ items:
     - src/hfp_mcp/hermes_bridge.py
     - tests/test_phone_workflows.py
     requirements:
-    - Verify missing native jobs and legacy pending callbacks remain held without independent dialing or implicit
-      migration.
-    - Complete identical replay, changed-argument and terminal-request rescheduling acceptance against the
-      existing implementation.
+    - Make a missing primary native job unverified consistently in workflow status and receipts; it must not
+      remain advertised as a verified scheduled call.
+    - Preserve existing refusal of rescheduling/dialing a missing job. Legacy callback holding and replay/terminal-request
+      safety are completed regression obligations.
     acceptance:
     - id: TASK-01-A4
-      scenario: Remove the native job or inspect a legacy pending daemon callback during upgrade.
-      expected: Missing jobs remain unverified; legacy pending callbacks cannot fire or migrate implicitly.
-        No independent five-minute daemon timer is restored.
-      verification: automated
-      status: pending
-      evidence: []
-    - id: TASK-01-A5
-      scenario: Replay an identical reschedule request, reuse its ID with changed arguments, and move a terminal
-        request.
-      expected: Replay returns the original receipt; changed arguments and terminal targets are rejected without
-        another job or dial.
+      scenario: Remove the primary native job, then inspect its workflow status and receipt and attempt rescheduling.
+      expected: The missing job is unverified consistently across views; no verified scheduled receipt, replacement
+        job or call attempt is created. Keep existing safe reschedule refusal and archived legacy holding.
       verification: automated
       status: pending
       evidence: []
@@ -289,10 +287,11 @@ items:
     - docs/hermes-owner-flow-verification-2026-10-08.md
     - docs/demo-readiness-2026-10-07.md
     blocker: null
-    progress_note: Remaining work is TASK-01-A4/A5 and its configuration dependency. Earlier passed rescheduling
-      checks are archived; physical delivery remains LIVE-03.
+    progress_note: Only TASK-01-A4 missing-primary-job verification remains. A probe found public status scheduled/verified=true
+      beside a missing callback component. Replay safety is archived as A5, and legacy holding was separately
+      verified.
   - id: TASK-02
-    title: Unresolved schedule read-back acceptance
+    title: Failed reschedule receipt details
     kind: implementation
     priority: 1
     depends_on:
@@ -309,10 +308,10 @@ items:
     - tests/test_phone_tasks.py
     - src/hfp_mcp/phone_workflows.py
     requirements:
-    - Verify requested/effective schedule mismatches remain consistent across status, task receipts and reports
-      when a move fails.
-    - Verify lost read-back after a successful write stays unverified until reconciliation without creating
-      another operation or call.
+    - Preserve callback identity and requested/effective times in failed rescheduling tool/task receipts so
+      they agree with retained workflow status.
+    - Keep an unverified result while a move remains unresolved and do not claim successful scheduling or
+      call completion. Lost-response recovery is already verified and archived.
     acceptance:
     - id: TASK-02-A2
       scenario: Request 4:30 while the native job remains at 6:00 or its update cannot be verified.
@@ -321,22 +320,16 @@ items:
       verification: automated
       status: pending
       evidence: []
-    - id: TASK-02-A3
-      scenario: Lose read-back after a successful native write and later reconcile.
-      expected: Retain an unverified outcome until inspection resolves it; do not create a second operation
-        or call.
-      verification: automated
-      status: pending
-      evidence: []
     implementation_refs:
     - docs/hermes-owner-flow-verification-2026-10-08.md
     - docs/demo-readiness-2026-10-07.md
     blocker: null
-    progress_note: Only cross-surface failure/read-back acceptance remains here. Earlier passed receipt and
-      late-correction checks are archived.
+    progress_note: Only TASK-02-A2 remains. The reschedule exception response currently drops callback identity
+      and requested/effective time fields before schedule_result records its task receipt. A3 recovery/replay
+      acceptance is archived.
   - id: WORKFLOW-01
-    title: Workflow failure and recovery acceptance
-    kind: implementation
+    title: Remaining native-capability and worker-recovery acceptance
+    kind: automated_verification
     priority: 1
     depends_on:
     - TASK-01
@@ -353,26 +346,29 @@ items:
     - tests/test_phone_workflows.py
     - tests/test_workflow_execution.py
     requirements:
-    - Complete scenario-specific acceptance for missing native capabilities, model/observation timeouts and
-      report-only dead-worker recovery.
-    - Verify legacy pending-job upgrades remain held and recovery cannot replay a dial or agent decision.
+    - Complete the remaining missing-native-capability, in-flight model/decision-run timeout and report-only
+      dead-worker scenarios.
+    - Preserve already verified observation-timeout review, expired pre-admission decision deadlines and legacy
+      callback holding; no redial, agent-decision replay or uncertain-delivery replay is allowed.
     acceptance:
     - id: WORKFLOW-01-A6
-      scenario: Exercise missing native capabilities, model/observation timeouts, report-only recovery after
-        a dead worker, and legacy pending-job upgrade.
-      expected: Require guidance or safe report-only recovery without redial/decision replay; hold legacy
-        pending calls and retain terminal history. Record complete scenario-specific automated evidence.
+      scenario: Exercise the remaining missing-native-capability, in-flight model/decision-run timeout and
+        report-only dead-worker recovery scenarios.
+      expected: Require safe guidance or report-only recovery without redial, decision replay or uncertain-delivery
+        replay. Preserve the already verified observation timeout, expired pre-admission deadline and legacy
+        callback holding.
       verification: automated
       status: pending
       evidence: []
     implementation_refs:
     - docs/hermes-owner-flow-verification-2026-10-08.md
     - docs/hermes-call-workflows.md
-    progress_note: Only WORKFLOW-01-A6 remains here. Existing schedule/retry/report behavior is a regression
-      contract, not a new implementation task; identity-dependent execution remains deferred in COMPAT-02.
+    progress_note: Observation timeout, an already expired decision deadline and legacy holding were reverified
+      without calls or model-client construction. A6 remains for other capability failures, an in-flight model
+      timeout and report-only dead-worker recovery.
     blocker: null
   - id: TASK-03
-    title: Current-request and correction grounding
+    title: Corrected task labels and acknowledgement data
     kind: implementation
     priority: 1
     depends_on:
@@ -387,15 +383,16 @@ items:
     - src/hfp_mcp/phone_controller.py
     - src/hfp_mcp/gemini_live.py
     requirements:
-    - Verify unrelated stored notes cannot replace the current request, its correction, task label or delegated
-      arguments.
-    - Ground acknowledgements in the actual same-task request and receipts; spoken hangup consistency remains
-      live acceptance.
+    - Update the persisted/public task label and acknowledgement data when the caller corrects the current
+      request.
+    - Reuse existing request/context separation and same-run steering; unrelated notes must remain data and
+      a correction must not admit another run.
     acceptance:
     - id: TASK-03-A1
-      scenario: Submit a new request with unrelated old notes and a subsequent correction.
-      expected: Task labels, actual delegated arguments, and acknowledgement data follow the new request and
-        same logical task.
+      scenario: Submit a new request with unrelated old notes, then correct its text and requested task label
+        on the same logical task.
+      expected: Persisted/public labels and acknowledgement data follow the corrected request. Preserve existing
+        correct delegated text, one-run steering and unrelated-notes isolation.
       verification: automated
       status: pending
       evidence: []
@@ -403,8 +400,9 @@ items:
     - docs/hermes-owner-flow-verification-2026-10-08.md
     - docs/demo-readiness-2026-10-07.md
     blocker: null
-    progress_note: Only current-request/unrelated-memory acceptance remains. Existing lifetime and wait-for-confirmation
-      checks are archived; spoken consistency remains LIVE-03.
+    progress_note: The combined unrelated-notes/new-request/correction probe preserved actual request text
+      and steered one run, but the requested new label was ignored and the old label remained. Keep A1 open
+      for that gap rather than rebuilding request envelopes or steering.
   - id: "OWNER-01"
     title: Owner lookup message integration
     kind: "implementation"
@@ -422,24 +420,25 @@ items:
       - "src/hfp_mcp/phone_conversation.py"
       - "src/hfp_mcp/caller_context.py"
     requirements:
-    - Complete message lookup acceptance before and after MSG-01 integration, reusing its shared scoped records.
-    - Preserve the existing owner lookup authorization and pagination; do not rebuild the completed notes/calls/transcript
-      paths.
+    - Integrate future MSG-01 inbox records into the existing scoped owner lookup and verify shared-store
+      ownership/pagination.
+    - Reuse the completed notes/calls/transcript paths and current honest rejection of unsupported message
+      queries.
     acceptance:
     - id: OWNER-01-A5
-      scenario: Request messages before and after MSG-01 integration.
-      expected: Initially report unsupported message retrieval honestly; once available, read the same scoped
-        message records without a second store.
+      scenario: After MSG-01 integration, request message records through the existing owner lookup.
+      expected: Read the shared inbox records with the existing owner/profile scope and bounded lookup. Keep
+        the already verified unsupported-message rejection until that integration is available.
       verification: automated
       status: pending
       evidence: []
     implementation_refs:
       - "docs/demo-readiness-2026-10-07.md"
     blocker: null
-    progress_note: Only the future message integration check remains. Its after-integration scenario overlaps
-      MSG-01-A6; existing scoped lookup checks are archived and need no reimplementation.
+    progress_note: Only post-MSG-01 message lookup integration remains. Pre-inbox message rejection, scoped
+      lookup and pagination are already verified. The future integration overlaps MSG-01-A6.
   - id: "OWNER-02"
-    title: "Explicit caller-note management"
+    title: Explicit owner voice note-management workflow
     kind: "implementation"
     priority: 2
     depends_on:
@@ -455,11 +454,14 @@ items:
       - "src/hfp_mcp/memory_capture.py"
       - "src/hfp_mcp/hermes_bridge.py"
     requirements:
-      - "Support revision-checked correction, selected removal, consolidation, and confirmed clearing."
-      - "Keep notes distinct from transcript deletion and native session compaction."
+    - Wire explicit owner voice requests for another caller note correction, selected removal, consolidation
+      and target-confirmed clearing into the existing automatic merger and revision/generation guards.
+    - Verify the new workflow ownership, confirmation and active-context behavior; do not rebuild already
+      tested storage concurrency, forget/closeout guards or automatic note reconciliation.
     acceptance:
     - id: OWNER-02-A1
-      scenario: Correct or consolidate notes containing dated provenance and uncertainty.
+      scenario: Request correction or consolidation through the explicit owner voice workflow for a selected
+        caller.
       expected: Preserve unrelated relevant facts and attribution; commit only against the current revision
         and refresh permitted live context.
       verification: automated
@@ -473,7 +475,8 @@ items:
       status: pending
       evidence: []
     - id: OWNER-02-A3
-      scenario: Race a removal/clear with owner edits and in-flight closeout checkpoints, including restart.
+      scenario: Race the new owner workflow removal/clear with owner edits and closeout checkpoints, including
+        restart, while reusing existing revision/generation guards.
       expected: Conflicting writes fail safely and stale extraction cannot restore removed/forgotten facts.
       verification: automated
       status: pending
@@ -549,7 +552,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: REPORT-01
-    title: Complete reports and finalized transcript handoff
+    title: Automatic finalized-transcript handoff and report enrichment
     kind: implementation
     priority: 3
     depends_on:
@@ -566,15 +569,16 @@ items:
     - src/hfp_mcp/conversations.py
     - src/hfp_mcp/hermes_bridge.py
     requirements:
-    - Finish report completeness and authorized retrieval of every finalized source-call transcript page when
-      requested.
-    - Verify unavailable retention, authority loss, immediate delivery, uncertain outcomes and untrusted dialogue
-      without repeating actions.
+    - Orchestrate automatic authorized handoff over existing paged transcript readers and exports, with finalized/partial/unavailable
+      state and complete requested report content.
+    - Verify the handoff integration across authority loss, retention limits, immediate delivery, uncertain
+      outcomes and untrusted dialogue; reuse existing report/native-delivery paths.
     acceptance:
     - id: REPORT-01-A1
-      scenario: Request a whole-discussion follow-up from a long call with several transcript pages.
-      expected: Include material requested details/examples/constraints and source call; process every page
-        with bounded reads and explicit finalization state.
+      scenario: Request automatic authorized post-call handoff from a long finalized transcript with several
+        pages.
+      expected: Orchestrate existing bounded paged reads to include requested details/examples/constraints
+        and the exact source call, with explicit finalization state and no silent page loss.
       verification: automated
       status: pending
       evidence: []
@@ -600,8 +604,9 @@ items:
     implementation_refs:
     - docs/hermes-owner-flow-verification-2026-10-08.md
     blocker: null
-    progress_note: Finish finalized transcript handoff and report completeness; reuse existing summaries,
-      attempt reports and native delivery.
+    progress_note: Durable transcripts, bounded paging, all-page CLI export, owner lookup and basic attempt
+      reports are implemented. Only automatic authorized finalized handoff, richer report content and their
+      integration checks remain.
   - id: "VOICE-01"
     title: Runtime and caller-capability facts
     kind: "implementation"
@@ -620,10 +625,10 @@ items:
       - "src/hfp_mcp/server.py"
       - "src/hfp_mcp/hermes_bridge.py"
     requirements:
-    - Verify trusted effective model/backend, transcription, retention, continuity and safe caller-capability
-      answers across configurations.
-    - Describe number-based routing accurately without claiming human authentication or disclosing private
-      owner/profile data.
+    - Supply missing effective model/backend, transcription and retention facts, and explain the distinction
+      between routed phone number and human authentication.
+    - Reuse existing route-derived caller-access facts, capability-gated tools and receipt-grounded claims;
+      verify the new facts across allowed configurations.
     acceptance:
     - id: VOICE-01-A1
       scenario: Ask which model handles voice and whether transcription, retention, and continuity are enabled
@@ -645,7 +650,7 @@ items:
     progress_note: Only runtime/caller-capability facts remain. Earlier read/save and admission/result claim
       checks are archived.
   - id: OFFICE-02
-    title: Commitments contacts and calling preferences
+    title: Contacts, recipient preferences and task completion integration
     kind: implementation
     priority: 3
     depends_on:
@@ -662,9 +667,11 @@ items:
     - src/hfp_mcp/contracts.py
     - docs/phone-routing.md
     requirements:
-    - Use narrow adapters to existing configured contact/task integrations and fake implementations in tests.
-    - Enforce contact disambiguation, task provenance, and timezone-aware calling windows without implicit
-      rescheduling.
+    - Add contact/alias resolution and recipient-specific language, timezone and calling-window integration
+      through existing authorized adapters.
+    - Reuse existing caller-reported commitment/due-date/evidence capture; add external task/state integration
+      and distinguish intentions, reported completion and verified outcomes without creating actions from
+      notes implicitly.
     acceptance:
     - id: OFFICE-02-A1
       scenario: Resolve aliases yielding one number, several candidates, or no configured integration.
@@ -674,8 +681,11 @@ items:
       status: pending
       evidence: []
     - id: OFFICE-02-A2
-      scenario: Record a fact, an intention, an agreed commitment, and reported versus verified completion.
-      expected: Records preserve distinctions and source metadata; no task is created merely by saving notes.
+      scenario: Distinguish an intention and reported versus externally verified completion for an existing
+        captured caller commitment.
+      expected: Reuse captured commitments, due dates and source evidence; new task/state integration preserves
+        reported-versus-verified distinctions and external receipts. Saving a fact or commitment in notes
+        does not implicitly create an external action.
       verification: automated
       status: pending
       evidence: []
@@ -698,8 +708,9 @@ items:
     implementation_refs:
     - docs/hermes-owner-flow-verification-2026-10-08.md
     blocker: null
-    progress_note: Remaining work is contact resolution, recipient-specific windows/timezones and structured
-      commitments. Default workflow retry hours are not a new task here.
+    progress_note: Caller-reported commitments, due dates, source evidence and default retry hours already
+      exist. Remaining work is contacts/aliases, recipient-specific windows/preferences and external task/completion
+      state integration.
   - id: "OFFICE-03"
     title: "Receptionist meetings and escalation"
     kind: "implementation"
@@ -745,7 +756,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: "OFFICE-01"
-    title: "Dated person history and owner overview"
+    title: Combined person and owner overview
     kind: "implementation"
     priority: 3
     depends_on:
@@ -763,8 +774,10 @@ items:
       - "src/hfp_mcp/conversations.py"
       - "src/hfp_mcp/phone_tasks.py"
     requirements:
-      - "Compose source-attributed dated history and outstanding work from existing scoped records."
-      - "Keep overviews read-only and recurring briefings opt-in."
+    - Combine existing dated notes/scoped history with future inbox, commitment/task state and unresolved
+      operations into person and owner overviews.
+    - Preserve existing provenance/date/profile filters; add cross-record read/mutation semantics without
+      implicit task creation or recurring briefings.
     acceptance:
     - id: OFFICE-01-A1
       scenario: Ask what a person reported last week and what is currently unresolved after successive calls.
