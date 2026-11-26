@@ -16,6 +16,12 @@ daemon code comes from a wheel, so pulling alone does not change it. See
 The checkout includes the daemon, plugin, host setup and examples. See
 [compatibility](compatibility.md) before installing into Hermes.
 
+The current Hermes integration uses typed persistence APIs. Installation does not
+apply a core patch. Gemini conversation, notes/history, and scheduling can work
+without the deferred run identity API; delegation, background tasks, classic
+voice, and agent follow-up decisions remain disabled when it is unavailable.
+Update the daemon and plugin together so both understand these capability flags.
+
 ## 1. Prerequisites
 
 - Debian-family Linux or Raspberry Pi OS Bookworm/Trixie, systemd and Python 3.11–3.13.

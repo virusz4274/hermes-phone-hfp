@@ -1659,3 +1659,124 @@ items:
         evidence: []
     implementation_refs: []
     blocker: null
+
+  - id: COMPAT-01
+    title: Current Hermes persistence and capability migration
+    kind: implementation
+    priority: 1
+    depends_on: []
+    status: done
+    spec_ref: docs/compatibility.md
+    source_refs:
+      - path: TODO.md
+        item: Deferred exact run identity
+    entry_points:
+      - src/hfp_mcp/hermes_sessions.py
+      - src/hfp_mcp/hermes_compat.py
+      - src/hfp_mcp/hermes_bridge.py
+      - src/hfp_mcp/phone_controller.py
+      - src/hfp_mcp/phone_conversation.py
+      - src/hfp_mcp/phone_workflows.py
+      - scripts/check_hermes.py
+    requirements:
+      - Replace deprecated Hermes session/runtime interfaces with profile-scoped typed persistence and shared manual compression.
+      - Preserve caller isolation, descendant recognition, atomic guarded deletion and registered workflow ownership.
+      - Keep Gemini dialogue, recall, notes and native scheduling available independently of exact run identity.
+      - Refuse identity-dependent agent execution before admission, omit unsupported voice tools, and request owner review for agent follow-ups.
+      - Use the public cron store context and verify concurrent profile isolation.
+    acceptance:
+      - id: COMPAT-01-A1
+        scenario: Run the full source suite and isolated managed Hermes check against c925e8bbc4.
+        expected: Modern storage and scheduling checks pass; missing identity refuses execution and its canonical verification is explicitly skipped.
+        verification: automated
+        status: passed
+        evidence:
+          - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+            result: 892 passed with one existing Starlette deprecation warning on 2026-11-27.
+            tested_revision: Working tree based on 78515c847677dfafa3a83255435aa36bc82c9307; source changes not deployed.
+            references:
+              - tests/test_hermes_sessions.py
+              - tests/test_deferred_run_identity.py
+              - tests/test_hermes_capabilities.py
+          - command_or_procedure: .venv/bin/python -B scripts/check_hermes.py --hermes hermes
+            result: Native plugin, typed persistence, scheduling, concurrent profile isolation and identity refusal passed against c925e8bbc4; canonical run identity explicitly skipped. No calls, messages or provider requests.
+            tested_revision: Working tree based on 78515c847677dfafa3a83255435aa36bc82c9307; Hermes c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0.
+            references:
+              - scripts/check_hermes.py
+              - docs/compatibility.md
+      - id: COMPAT-01-A2
+        scenario: Build wheel and source artifacts and install each in a separate portable environment.
+        expected: Complete release files, clean dependency checks and portable imports without Hermes or daemon-only native packages.
+        verification: automated
+        status: passed
+        evidence:
+          - command_or_procedure: Isolated python -m build, scripts/check_artifacts.py --source plus both artifacts, and scripts/smoke_packages.py against fresh wheel and sdist environments with pip cache disabled.
+            result: Wheel and source build, source/artifact scans and 2 of 2 clean portable installs passed on 2026-11-27. All 57 packaged source files match the tested source. Only this final backlog evidence was updated after the artifact freeze.
+            tested_revision: Working tree based on 78515c847677dfafa3a83255435aa36bc82c9307; source changes not deployed.
+            references:
+              - scripts/check_artifacts.py
+              - scripts/smoke_packages.py
+              - docs/validation.md
+    implementation_refs:
+      - docs/compatibility.md
+      - tests/test_deferred_run_identity.py
+      - tests/test_hermes_capabilities.py
+    blocker: null
+  - id: INSTALL-01
+    title: Migrate the existing host to the supported daemon installation layout
+    kind: deployment
+    priority: 2
+    depends_on:
+      - COMPAT-01
+    status: pending
+    spec_ref: docs/maintenance.md
+    source_refs: []
+    entry_points:
+      - setup/install.sh
+      - setup/update.py
+      - setup/install_hermes.py
+    requirements:
+      - Preserve existing configuration, caller data, Bluetooth enrollment and the old environment before migrating the legacy real-directory .venv.
+      - Install and verify a matched daemon and PM-published portable plugin using the recorded wheel/symlink layout.
+      - Use idle checks and the existing documented cutover process; record loaded-code identity separately from source verification.
+    acceptance:
+      - id: INSTALL-01-A1
+        scenario: Perform a backed-up migration on the existing host and run authenticated readiness checks.
+        expected: Recorded installation is accepted by setup/update.py --check; daemon and gateway load the matching tested build with feature limitations reported accurately.
+        verification: deployment
+        status: pending
+        evidence: []
+    implementation_refs: []
+    blocker: null
+  - id: COMPAT-02
+    title: Deferred exact admitted-run identity integration
+    kind: implementation
+    priority: 99
+    depends_on:
+      - COMPAT-01
+      - INSTALL-01
+    status: pending
+    spec_ref: docs/compatibility.md#deferred-run-identity
+    source_refs:
+      - path: TODO.md
+        item: Deferred exact run identity
+    entry_points:
+      - src/hfp_mcp/hermes_compat.py
+      - src/hfp_mcp/hermes_bridge.py
+      - scripts/check_hermes.py
+      - tests/test_hermes_run_identity.py
+    requirements:
+      - Revisit only after the other compatibility and installation work; explicitly deferred by the operator on 2026-11-27.
+      - Prefer an upstream accessor carrying the exact admitted API request/run through canonical execution and plugin hooks.
+      - Never authorize from a provider request ID, reusable approval route, latest conversation run, or session prefix.
+      - Keep delegation, parallel/background tasks, classic voice and agent follow-up decisions unavailable until propagation and revocation pass on the real native path.
+      - Remove the explicit canonical identity skip only after real verification; do not automatically patch Hermes core during installation.
+    acceptance:
+      - id: COMPAT-02-A1
+        scenario: Exercise exact canonical admission, hooks, sequential requests, concurrent runs, late workers and revocation in an isolated Hermes runtime.
+        expected: Each execution uses its own admitted identity; stale or missing authority cannot borrow a successor run's binding.
+        verification: automated
+        status: pending
+        evidence: []
+    implementation_refs: []
+    blocker: null

@@ -3543,7 +3543,9 @@ def _create_phone_controller(routing):
         if mode == "classic":
             return ClassicVoice(controller, acquire=acquire_classic,
                 release=release_audio_stream, clear=clear_audio_playback)
-        _gemini_allowed_tools = frozenset({"ask_hermes", "end_call", "phone_status"})
+        _gemini_allowed_tools = frozenset({"end_call", "phone_status"})
+        if controller.run_identity_available and (not controller.conversation or controller.native_tasks_available):
+            _gemini_allowed_tools |= {"ask_hermes"}
         policy = controller.config.policies[controller.route.policy]
         if policy.admin:
             _gemini_allowed_tools |= {"owner_call_lookup"}
@@ -3552,7 +3554,9 @@ def _create_phone_controller(routing):
         elif policy.allows("hfp_caller_read"):
             _gemini_allowed_tools |= {"phone_notes"}
         if controller.conversation:
-            _gemini_allowed_tools |= {"phone_recall", "phone_session", "hermes_task"}
+            _gemini_allowed_tools |= {"phone_recall", "phone_session"}
+            if controller.native_tasks_available:
+                _gemini_allowed_tools |= {"hermes_task"}
         routed_call_id = controller.call_id
         async def routed_hangup():
             result = await end(routed_call_id)

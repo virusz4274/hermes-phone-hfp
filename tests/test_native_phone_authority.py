@@ -51,6 +51,7 @@ def test_native_session_reuse_cannot_revive_a_revoked_run(tmp_path, monkeypatch)
 
 
 async def test_native_admission_binds_before_execution_and_replay_cannot_rebind(tmp_path, monkeypatch):
+    monkeypatch.setattr('hfp_mcp.hermes_compat.run_identity_readiness', lambda: {'available': True, 'missing': []})
     monkeypatch.setenv("TEST_BRIDGE_TOKEN", "b"*40)
     store = CallerStore(tmp_path / "callers.sqlite3")
     bind(store, "hfp-first")

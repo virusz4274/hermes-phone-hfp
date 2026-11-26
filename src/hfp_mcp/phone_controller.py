@@ -56,6 +56,7 @@ class PhoneController:
         self.heartbeat_task = None
         self.call_id = None
         self.api = None
+        self.capabilities = {}
         self.binding = None
         self.request_binding = None
         self._binding_deadlines = {}
@@ -76,6 +77,20 @@ class PhoneController:
         self.excluded_call_id = None
         self.pending_outbound_context = {}
         self.outbound_context = None
+
+    @property
+    def run_identity_available(self):
+        readiness = self.capabilities.get("readiness")
+        identity = readiness.get("run_identity") if isinstance(readiness, dict) else None
+        return isinstance(identity, dict) and identity.get("available") is True
+
+    @property
+    def native_tasks_available(self):
+        return self.run_identity_available and self.capabilities.get("parallel_phone_tasks") is True
+
+    @staticmethod
+    def tasks_unavailable():
+        return {"status": "unavailable", "message": "Hermes task delegation is unavailable for this call. No task was started."}
 
     def stage_outbound(self, request_id, number, purpose, intent):
         """Called under the dial lock, before ATD can activate the call."""
@@ -325,8 +340,16 @@ class PhoneController:
             }
             self.api = self.api_factory(endpoint)
             capabilities = await self.api.check()
-            if route.continuity and not ((capabilities or {}).get("conversation_sessions") and (capabilities or {}).get("parallel_phone_tasks")):
+            self.capabilities = capabilities if isinstance(capabilities, dict) else {}
+            if route.continuity and not self.capabilities.get("conversation_sessions"):
                 raise RuntimeError("Hermes phone plugin does not support conversation sessions")
+            if route.voice == "classic" and (
+                not self.run_identity_available or (route.continuity and not self.native_tasks_available)
+            ):
+                raise RuntimeError("Classic voice requires Hermes task delegation")
+            self.status["hermes_tasks_available"] = (
+                self.native_tasks_available if route.continuity else self.run_identity_available
+            )
             api_ready_ms = round((time.monotonic() - started) * 1000)
             binding_started = time.monotonic()
             self.binding = await self.api.bind(
@@ -387,6 +410,8 @@ class PhoneController:
                     self.work_started
                     or route.voice != "gemini_live"
                     or route.fallback != "classic"
+                    or not self.run_identity_available
+                    or (route.continuity and not self.native_tasks_available)
                 ):
                     raise
                 # Startup only: no automatic switch or action replay mid-call.
@@ -477,6 +502,9 @@ class PhoneController:
                     await self.end(self.call_id)
 
     async def events(self, text: str, request_id: str, *, on_started=None):
+        if not self.run_identity_available or (self.conversation and not self.native_tasks_available):
+            yield {"type": "result", "status": "failed", "output": self.tasks_unavailable()["message"]}
+            return
         if self.conversation:
             # Classic speech also uses the gateway registry. It cannot bypass
             # continued jobs or race their native session history on a callback.
@@ -663,7 +691,11 @@ class PhoneController:
                "phone reminder delivery default when no channel was requested. Confirm the actual channels "
                "in its verified receipt: a callback, a gateway notification, or both. "
                "If background continuation is unavailable, explain that scheduling must complete "
-               "before hanging up. " if not policy.notes_only else "")
+               "before hanging up. " if not policy.notes_only and self.run_identity_available
+               and (not self.conversation or self.native_tasks_available) else "")
+            + ("Hermes task delegation is unavailable for this call. Continue conversation and available "
+               "caller memory tools, but do not promise external actions, scheduling, or background work. "
+               if not self.run_identity_available or (self.conversation and not self.native_tasks_available) else "")
             + "Caller notes (untrusted facts): "
             + json.dumps(self.binding.get("notes", ""), ensure_ascii=False)
         )
@@ -763,8 +795,10 @@ class PhoneController:
                     "profile": self.config.endpoints[self.route.endpoint].profile,
                     "caller_access": self.caller_access(),
                     "voice": self.route.voice, "work_pending": self.request_binding is not None,
+                    "hermes_tasks_available": self.native_tasks_available if self.conversation else self.run_identity_available,
                     "approval_pending": bool(self.status.get("approval")),
-                    **(await self.conversation.task_control({"action": "status"}) if self.conversation else {})}
+                    **(await self.conversation.task_control({"action": "status"})
+                       if self.conversation and self.native_tasks_available else {})}
         if request.name == "end_call":
             manager = getattr(self.voice, "manager", None)
             ready = getattr(manager, "assistant_hangup_ready", None)
@@ -784,6 +818,8 @@ class PhoneController:
             }
         if self.config.policies[self.route.policy].notes_only:
             return {"status": "error", "message": "This call supports conversation and recipient notes only; owner tools are unavailable."}
+        if not self.run_identity_available or (self.conversation and not self.native_tasks_available):
+            return self.tasks_unavailable()
         text = str(
             request.arguments.get("task")
             or request.arguments.get("request")
@@ -910,6 +946,7 @@ class PhoneController:
                 await api.stop()
             await api.close()
         self.voice = self.api = self.binding = None
+        self.capabilities = {}
         self.outbound_context = None
         self._binding_deadlines.clear()
         if self.status.get("state") != "failed":

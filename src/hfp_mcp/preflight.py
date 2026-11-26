@@ -25,19 +25,37 @@ async def endpoint_checks(name, endpoint, routes):
             Check(key, "ok", "API and bridge authenticated; profile and Runs API match")
         ]
         if any(route.continuity for route in routes):
-            ready = capabilities.get("conversation_sessions") and capabilities.get(
-                "parallel_phone_tasks"
-            )
+            ready = capabilities.get("conversation_sessions")
             checks.append(
                 Check(
                     key + ":continuity",
                     "ok" if ready else "error",
-                    "Native sessions/tasks available"
+                    "Native conversation sessions available"
                     if ready
-                    else "Continuity requires compatible native sessions/tasks; see docs/compatibility.md",
+                    else "Continuity requires compatible native sessions; see docs/compatibility.md",
                 )
             )
         readiness = capabilities.get("readiness", {})
+        identity_available = readiness.get("run_identity", {}).get("available") is True
+        tasks_available = identity_available and capabilities.get("parallel_phone_tasks") is True
+        if not identity_available:
+            classic_primary = any(route.voice == "classic" for route in routes)
+            checks.append(
+                Check(
+                    key + ":run-identity",
+                    "error" if classic_primary else "warning",
+                    "Exact run identity unavailable; classic voice, in-call Hermes delegation, parallel tasks, and agent follow-up decisions are disabled",
+                )
+            )
+        elif any(route.continuity for route in routes) and not tasks_available:
+            classic_continuity = any(route.voice == "classic" and route.continuity for route in routes)
+            checks.append(
+                Check(
+                    key + ":tasks",
+                    "error" if classic_continuity else "warning",
+                    "Native phone tasks unavailable; delegation and classic voice with continuity are disabled",
+                )
+            )
         if any(route.continuity for route in routes) and not readiness.get(
             "native", {}
         ).get("compaction"):
@@ -48,7 +66,11 @@ async def endpoint_checks(name, endpoint, routes):
                     "Optional native compaction unavailable",
                 )
             )
-        if any("classic" in (route.voice, route.fallback) for route in routes):
+        if identity_available and any(
+            "classic" in (route.voice, route.fallback)
+            and (not route.continuity or tasks_available)
+            for route in routes
+        ):
             speech = readiness.get("speech", {})
             local_ok = all(speech.get(k) for k in ("ffmpeg", "transcription", "tts"))
             checks.append(

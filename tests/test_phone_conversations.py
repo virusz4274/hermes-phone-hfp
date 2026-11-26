@@ -133,6 +133,8 @@ async def engine(tmp_path):
     c.route = c.config.resolve(c._number)[0]
     c.binding = {"session_id": "hfp-main", "caller_id": "alice", "persistent": True}
     c.api = NativeAPI()
+    c.capabilities = {"parallel_phone_tasks": True,
+                      "readiness": {"run_identity": {"available": True}}}
     notified = []
     async def notify(result, request_id):
         notified.append(result)

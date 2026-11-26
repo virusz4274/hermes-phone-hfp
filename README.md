@@ -9,6 +9,11 @@ Incoming WhatsApp voice calls have also been verified over HFP on a Samsung Gala
 S26 Ultra. See [call-type verification](docs/compatibility.md#call-type-verification)
 for the tested setup and scope.
 
+The current Hermes target supports Gemini conversation, notes/history, and native
+scheduling. In-call Hermes actions, background tasks, classic voice, and agent
+follow-up decisions require an exact run identity API that is still deferred.
+See [current feature availability](docs/compatibility.md#deferred-run-identity).
+
 ### What you can do
 - **Personal assistant:** Call Hermes to manage tasks and use your configured tools with normal approval safeguards. Calendar lookup and booking require an installed, authorized Hermes integration.
 - **Receptionist routes:** Admit known or guest callers with isolated memory and explicitly permitted tools. Message delivery and appointment booking require caller-aware integrations; a built-in message-taking tool and owner inbox remain planned.

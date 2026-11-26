@@ -1,5 +1,12 @@
 # Hermes phone request lifecycle
 
+On the current tested Hermes revision, native scheduling and deterministic
+reminder/retry rules work independently of agent decisions. Exact admitted-run
+identity is unavailable, so outcomes requiring an agent decision go to owner
+review without starting a decision run. In-call delegated actions remain disabled.
+See [compatibility](compatibility.md#deferred-run-identity).
+
+
 Hermes owns a phone objective until it has an evidenced outcome or needs owner
 guidance. The plugin executes the call; it does not schedule future dialing or
 assume a connected call completed the request.

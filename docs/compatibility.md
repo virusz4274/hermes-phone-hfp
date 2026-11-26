@@ -7,13 +7,13 @@ establish support for every Bluetooth adapter or handset.
 | --- | --- | --- |
 | Daemon Python | 3.11–3.13 | Host-based venv with matching distro D-Bus/GLib bindings; updates retain the recorded interpreter unless `--python` is explicit |
 | Portable plugin Python | 3.11–3.14 | Package checks cover 3.13/3.14; local validation includes fresh Python 3.14 installation |
-| Hermes | `085f562af53a6fedadac3681e2c498fc71316132` | Managed runtime and staged plugin publication required; native plugin/session/workflow check passes on this revision |
+| Hermes | `c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` (`v0.23.4` main) | Typed persistence and native scheduling verified in an isolated managed runtime; exact admitted-run identity remains unavailable |
 | MCP SDK | 1.x, >=1.27 | Daemon extra only; MCP 2 renamed FastMCP and is not a daemon target |
 | Bluetooth host | Debian-family Linux, systemd; Raspberry Pi OS Bookworm/Trixie | Installer targets; fresh-machine validation is required on each platform |
 | Phone / Bluetooth controller | HFP Audio Gateway + SCO over HCI | No universal handset/adapter claim; publish results with model and OS versions |
 | Call audio | CVSD, 8 kHz mono PCM | Wideband mSBC is not implemented |
 | Gemini Live | Default `gemini-3.1-flash-live-preview`, google-genai 2.x >=2.16 | `HFP_GEMINI_LIVE_MODEL` may override it; dated October rehearsals used `gemini-3.8-live`. Local configuration checks and individual rehearsals do not certify every model/audio scenario |
-| Classic voice | Hermes STT/TTS and ffmpeg | Checks local shims; provider credentials and audio quality require live validation |
+| Classic voice | Hermes STT/TTS, ffmpeg, and exact admitted-run identity | Disabled when exact run identity is unavailable; local speech prerequisites alone do not establish readiness |
 
 The phone plugin's base package does not require the MCP SDK, uvicorn, or native
 D-Bus/GLib bindings. This avoids replacing Hermes's own MCP dependency. Install
@@ -27,26 +27,64 @@ Hermes Python minor versions are supported; native bindings must match the daemo
 interpreter, not Hermes's interpreter. There is no automatic Python download.
 
 `hfp-mcp doctor` checks each configured endpoint's authentication, bridge secret,
-profile identity and Runs API capabilities. Continuity requires compatible native
-sessions and task support. Compaction is optional and produces an explicit error
+profile identity and Runs API capabilities. Conversation history requires compatible
+native sessions. Parallel tasks and Hermes delegation additionally require exact
+admitted-run identity. The doctor reports a warning for unavailable delegation,
+or an error when a configured primary classic voice route cannot run. Compaction
+is optional and produces an explicit error
 on unsupported runtimes. A passing local prerequisite check is not a live provider
 health check.
 
-The plugin uses Hermes's native session storage and internal compaction interface.
-Canonical Runs execution also requires the [companion Hermes repair](../setup/hermes-api-run-identity.patch) exposing
-`gateway.session_api_turn.current_api_run_id()`, bound from the owner's exact
-admission in `gateway/session_ingress.py`. The unpatched revision above passes
-legacy identity checks but rejects active phone tasks on the canonical path.
-The plugin uses this request identity independently of the reusable conversation
-approval route, including for follow-up decisions. Older direct Runs execution
-continues to use its original request-scoped approval key. The isolated check now
-exercises canonical admission, the real TurnRunner approval scope, plugin hooks,
-sequential requests and late-worker revocation without executing a model or call.
-Upgrades can change these interfaces. Before changing Hermes revisions, rerun
+The plugin uses Hermes's profile-scoped `persistence_assembly` and typed session,
+message, and lineage repositories. Session creation/resume, compression lineage,
+atomic guarded deletion, and profile isolation use the current contracts. The old
+`hermes_state.SessionDB` and `hermes_state_runtime` integration paths are removed.
+Manual compaction uses Hermes's shared compression service; a no-op compaction
+check does not establish provider summarization quality. Native phone jobs use
+`cron.jobs.use_cron_store` and the profile home context, rather than the scheduler's
+private profile-scope helper.
+
+### Deferred run identity
+
+The current Hermes target has no accessor for the exact admitted Runs request.
+The provider `api_request_id` and reusable approval route identify different
+things and cannot authorize a phone task. Run identity work is tracked as
+`COMPAT-02` in [the implementation backlog](implementation-backlog.yaml), deferred
+until the other compatibility work is complete.
+
+With that accessor unavailable:
+
+- Gemini conversation, caller notes, retained dialogue/recall, native session
+  reset/delete/compaction, and native scheduling remain available subject to
+  their ordinary permissions and prerequisites.
+- `ask_hermes`, parallel/background tasks, and agent-based follow-up decisions
+  are unavailable. Their tools are omitted from Gemini's declarations, and
+  authenticated direct task/run submissions are rejected before native admission.
+- Classic voice and Gemini-to-classic fallback are unavailable because classic
+  responses require Hermes agent execution. A primary classic route is rejected
+  before the phone is answered.
+- Native deterministic reminder/retry rules remain available. An outcome that
+  requires an agent decision requests owner review without starting a decision
+  run or claiming objective completion.
+
+The bridge advertises `conversation_sessions` independently of
+`parallel_phone_tasks`, `in_call_delegation`, and `automatic_followup_decisions`.
+`readiness.run_identity` reports the missing interface explicitly. A missing or
+unknown identity capability never enables agent tools.
+
+Installation does not patch Hermes core. The old companion run-identity patch is
+historical material, not a requirement for these supported conversation/storage
+features, and is not applied automatically. Existing exact-accessor support is
+retained for compatible runtimes; its presence does not make the current target's
+missing identity verification pass.
+
+Before changing Hermes revisions, rerun
 `python3 scripts/check_hermes.py --hermes /path/to/hermes`. It bootstraps the
 selected managed environment before switching to a disposable, credential-free
-home, then exercises native interfaces without calls or message delivery.
-Perform the relevant hardware acceptance checks separately.
+home. The check exercises actual plugin, persistence, and scheduling APIs without
+calls or message delivery. Missing identity verification is reported as `SKIP`,
+separately from the passing checks. Perform relevant hardware and provider
+acceptance checks separately.
 
 Record hardware results with phone model/OS, controller chipset, host OS/kernel,
 BlueZ/WirePlumber versions, Hermes commit, voice backend, incoming/outgoing calls,

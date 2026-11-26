@@ -86,6 +86,7 @@ async def test_normal_voice_notes_keep_hermes_tools_and_current_memory(monkeypat
     c.call_id = 'call'
     c.snapshot = lambda: {'call': {'id': 'call', 'state': 'active'}}
     c.binding = {'session_id': 'sid', 'notes': 'Old snapshot', 'persistent': True}
+    c.capabilities = {'readiness': {'run_identity': {'available': True}}}
     calls = []
     class API:
         async def binding_notes(self, sid, **args):

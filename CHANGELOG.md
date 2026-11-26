@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Target Hermes `c925e8bbc4`: replace deprecated session storage with typed
+  persistence APIs, use shared manual compression and guarded deletion, and
+  scope native jobs through the public cron store context. Keep Gemini
+  conversation/history available independently of delegated tasks. Report and
+  refuse unavailable identity-dependent agent execution; route agent follow-up
+  decisions to owner review. Track exact run identity separately as `COMPAT-02`.
+
 - Keep automatic Bluetooth reconnect attempts separate from call handling so
   slow connection replies cannot delay answering or voice startup. Wait for
   the initial caller lookup before routing recovered calls, and close only the

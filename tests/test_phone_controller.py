@@ -251,7 +251,7 @@ class API:
         self.run_id = "run-1"
 
     async def check(self):
-        pass
+        return {"readiness": {"run_identity": {"available": True}}}
 
     async def bind(self, *args):
         return {

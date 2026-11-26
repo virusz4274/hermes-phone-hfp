@@ -1,5 +1,13 @@
 # TODO
 
+- [ ] **COMPAT-02 — Deferred exact run identity.** Revisit after the current API
+  migration and remaining installation work. Use an upstream exact admitted-run
+  accessor when available; never substitute provider request IDs or conversation
+  approval routes. In-call delegation, parallel/background tasks, classic voice,
+  and agent follow-up decisions stay unavailable until verified. See
+  [feature availability](docs/compatibility.md#deferred-run-identity) and the
+  [structured backlog](docs/implementation-backlog.yaml).
+
 The [implementation specification](docs/implementation-spec.md) defines the remaining
 requirements. The [structured backlog](docs/implementation-backlog.yaml) tracks
 dependencies, acceptance checks, and evidence for future implementation sessions.

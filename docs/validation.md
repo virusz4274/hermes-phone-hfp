@@ -32,7 +32,11 @@ check against that Hermes checkout:
 <hermes-python> scripts/check_hermes.py --hermes-root /path/to/hermes-agent
 ```
 
-This isolated check covers plugin registration and native phone workflow APIs.
+This isolated check covers plugin registration, typed session persistence,
+compression lineage/deletion, native phone workflow APIs, and refusal of
+identity-dependent execution when exact identity is missing. Canonical run
+identity verification is explicitly reported as `SKIP` while `COMPAT-02` remains
+deferred; a passing storage/scheduling check does not claim delegation works.
 It blocks external connections and does not place calls or send messages. It does
 not establish live model quality or delivery behavior.
 

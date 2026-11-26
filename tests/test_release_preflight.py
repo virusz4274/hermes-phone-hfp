@@ -77,6 +77,63 @@ async def test_missing_secret_never_contacts_gateway(monkeypatch, endpoint):
     ].status == "error"
 
 
+@pytest.mark.parametrize('voice,expected', [('gemini_live', 'warning'), ('classic', 'error')])
+async def test_storage_only_endpoint_preserves_continuity_and_reports_voice_limit(monkeypatch, endpoint, voice, expected):
+    def handle(request):
+        assert request.method == 'GET'
+        if request.url.path == '/v1/capabilities':
+            return httpx.Response(200, json={'features': {key: True for key in REQUIRED}})
+        return httpx.Response(200, json={
+            'version': 1, 'profile': 'default', 'conversation_sessions': True,
+            'parallel_phone_tasks': False,
+            'readiness': {'run_identity': {'available': False}, 'native': {'compaction': True},
+                          'speech': {'ffmpeg': True, 'transcription': True, 'tts': True}},
+        })
+
+    monkeypatch.setattr(preflight, 'HermesAPI', lambda e: HermesAPI(e, transport=httpx.MockTransport(handle)))
+    results = await preflight.endpoint_checks('personal', endpoint, [Route('personal', 'admin', voice=voice, continuity=True)])
+    assert next(c for c in results if c.name.endswith(':continuity')).status == 'ok'
+    assert next(c for c in results if c.name.endswith(':run-identity')).status == expected
+    assert any(c.status == 'error' for c in results) is (voice == 'classic')
+
+
+@pytest.mark.parametrize('identity,tasks,continuity,voice,error,speech_check', [
+    (False, False, True, 'gemini_live', False, False),
+    (False, False, False, 'gemini_live', False, False),
+    (True, False, True, 'gemini_live', False, False),
+    (True, False, True, 'classic', True, False),
+    (True, True, True, 'gemini_live', True, True),
+    (True, False, False, 'gemini_live', True, True),
+    (True, False, False, 'classic', True, True),
+])
+async def test_classic_speech_is_required_only_for_available_voice_paths(
+    monkeypatch, endpoint, identity, tasks, continuity, voice, error, speech_check,
+):
+    def handle(request):
+        assert request.method == 'GET'
+        if request.url.path == '/v1/capabilities':
+            return httpx.Response(200, json={'features': {key: True for key in REQUIRED}})
+        return httpx.Response(200, json={
+            'version': 1, 'profile': 'default', 'conversation_sessions': True,
+            'parallel_phone_tasks': tasks,
+            'readiness': {'run_identity': {'available': identity}, 'native': {'compaction': True},
+                          'speech': {'ffmpeg': False, 'transcription': False, 'tts': False}},
+        })
+
+    monkeypatch.setattr(preflight, 'HermesAPI', lambda e: HermesAPI(e, transport=httpx.MockTransport(handle)))
+    route = Route('personal', 'admin', voice=voice,
+                  fallback='classic' if voice == 'gemini_live' else None, continuity=continuity)
+    results = await preflight.endpoint_checks('personal', endpoint, [route])
+    assert any(c.status == 'error' for c in results) is error
+    assert any(c.name.endswith(':speech') for c in results) is speech_check
+    if not identity:
+        assert next(c for c in results if c.name.endswith(':run-identity')).status == 'warning'
+    if identity and continuity and not tasks:
+        assert next(c for c in results if c.name.endswith(':tasks')).status == (
+            'error' if voice == 'classic' else 'warning'
+        )
+
+
 async def test_offline_routing_never_constructs_http_client(monkeypatch, endpoint):
     monkeypatch.setattr(
         RoutingConfig,

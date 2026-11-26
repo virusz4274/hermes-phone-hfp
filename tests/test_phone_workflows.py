@@ -469,6 +469,7 @@ def test_calling_hours_and_deadline():
 
 
 async def test_connected_objective_drives_hermes_decision_without_routine_report(manager, monkeypatch):
+    monkeypatch.setattr('hfp_mcp.hermes_compat.run_identity_readiness', lambda: {'available': True, 'missing': []})
     from hfp_mcp import hermes_api, hermes_sessions, phone_cli
     row = schedule(manager)
     execution = manager.jobs.fire(row)
@@ -480,7 +481,7 @@ async def test_connected_objective_drives_hermes_decision_without_routine_report
         calls.append((path, body))
         return {'ok': True} if path.endswith('workflow-call') else {'finished': True, 'outcome': outcome}
     monkeypatch.setattr(phone_cli, 'control', control)
-    monkeypatch.setattr(hermes_sessions, 'create', lambda *a: a[1])
+    monkeypatch.setattr(hermes_sessions, 'create_followup', lambda *a: attempt['decision_session'])
     class API:
         def __init__(self, *a): pass
         async def request(self, method, path, **kw):
@@ -517,6 +518,26 @@ async def test_restart_missing_dial_receipt_never_redials(manager, monkeypatch):
     assert not any(p.endswith('workflow-call') for p in calls)
     current = manager.store.get(row['id'])
     assert current['status'] == 'uncertain' and current['attempts'][0]['outcome']['uncertain']
+
+
+async def test_missing_exact_identity_requests_owner_review_without_starting_agent(manager, monkeypatch):
+    from hfp_mcp import hermes_api, hermes_sessions, phone_cli
+    monkeypatch.setattr('hfp_mcp.hermes_compat.run_identity_readiness', lambda: {'available': False, 'missing': ['exact identity']})
+    row = schedule(manager)
+    execution = manager.jobs.fire(row)
+    row, attempt, _ = manager.admit(row['id'], row['cron_job_id'], execution)
+    outcome = {'connection_state': 'connected', 'termination_reason': 'disconnected', 'uncertain': False,
+               'still_active': False, 'evidence': [], 'verified_actions': []}
+    monkeypatch.setattr(phone_cli, 'control', lambda path, body=None:
+        {'ok': True} if path.endswith('workflow-call') else {'finished': True, 'outcome': outcome})
+    monkeypatch.setattr(hermes_sessions, 'create_followup', lambda *a: pytest.fail('must not create a follow-up session'))
+    monkeypatch.setattr(hermes_api, 'HermesAPI', lambda *a: pytest.fail('must not construct a follow-up client'))
+    await manager.run(row['id'], attempt['id'])
+    current = manager.store.get(row['id'])
+    assert current['status'] == 'uncertain'
+    assert current['last_decision']['action'] == 'ask_owner'
+    assert 'exact run identity' in current['last_decision']['reason']
+    assert current['attempts'][0]['decision_run_id'] is None
 
 
 def test_restart_reconciles_verified_move_without_replaying_call(manager):
