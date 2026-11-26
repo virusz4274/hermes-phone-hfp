@@ -40,7 +40,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import AsyncIterator
@@ -88,7 +88,7 @@ from .gemini_live import (
     gemini_live_model,
 )
 from .hfp.handshake import HFPHandshaker, HandshakeError
-from .hfp.protocol import CMD_ATA, CMD_ATD, CMD_CHUP
+from .hfp.protocol import ATProtocolError, CMD_ATA, CMD_ATD, CMD_CHUP
 from .hfp.session import (
     ATCommandError,
     ATCommandBroker,
@@ -211,6 +211,10 @@ class RFCOMMConnectionContext:
     event_queue: asyncio.Queue
     command_queue: asyncio.Queue
     broker: ATCommandBroker
+    # CIND can expose an ongoing call before SLC and its caller lookup finish.
+    initial_call_sync: asyncio.Event = field(
+        default_factory=asyncio.Event, compare=False,
+    )
 
 
 _connection_context: RFCOMMConnectionContext | None = None
@@ -1431,9 +1435,15 @@ async def _run_handshake_and_session(context: RFCOMMConnectionContext) -> None:
     dispatcher_task.add_done_callback(_forget_dispatcher)
     try:
         await dispatcher.query_current_calls(timeout=3.0)
-    except ATCommandError:
-        # Some phones reject CLCC while idle; CLIP/CIEV remain authoritative.
+    except (ATCommandError, ATProtocolError):
+        # Rejected or malformed initial CLCC results must not block later calls;
+        # CLIP/CIEV remain authoritative.
         log.debug("Initial AT+CLCC query was not available", exc_info=True)
+    if (
+        _is_current_connection(context)
+        and _state.connection_state == ConnectionState.CONNECTED
+    ):
+        context.initial_call_sync.set()
 
 
 # ---------------------------------------------------------------------------
@@ -2040,6 +2050,8 @@ async def _connect_phone_unlocked(address: str) -> dict:
 async def _recover_timed_out_connection(address: str) -> None:
     """Cancel only the still-pending attempt and restore retryable state."""
 
+    # Keep retirement synchronous on the event loop so accepting a replacement
+    # cannot interleave between selecting the context and closing its socket.
     with _state._lock:
         if (
             _state.connected_address != address
@@ -2064,13 +2076,9 @@ async def _recover_timed_out_connection(address: str) -> None:
             except Exception:
                 log.debug("Timed-out RFCOMM close failed", exc_info=True)
     _state.set_disconnected(generation)
-    if _manager is not None:
-        try:
-            await asyncio.to_thread(_manager.disconnect_device, address)
-        except Exception:
-            # ConnectProfile may never have reached a profile connection, in
-            # which case BlueZ legitimately rejects DisconnectProfile.
-            log.debug("Timed-out BlueZ connection cleanup was unavailable", exc_info=True)
+    # Closing the exact RFCOMM socket also retires its BlueZ profile connection.
+    # An address-wide DisconnectProfile could instead hit a new connection
+    # accepted while the blocking D-Bus request waits in the executor.
 
 
 @mcp.tool()
@@ -3513,7 +3521,22 @@ def _create_phone_controller(routing):
 
     async def connect():
         if _runtime_config and _runtime_config.device_address:
-            await ensure_phone_connected(_runtime_config.device_address, f"phone-connect-{uuid.uuid4().hex}")
+            return await ensure_phone_connected(
+                _runtime_config.device_address, f"phone-connect-{uuid.uuid4().hex}",
+            )
+
+    def call_ready(snapshot):
+        context = _connection_context
+        connection = snapshot.get("connection", {})
+        return bool(
+            context is not None
+            and _is_current_connection(context)
+            and _state.connection_state == ConnectionState.CONNECTED
+            and connection.get("state") == ConnectionState.CONNECTED.value
+            and connection.get("generation") == context.generation
+            and connection.get("device_address") == context.address
+            and context.initial_call_sync.is_set()
+        )
 
     def voice(mode, controller):
         global _gemini_live_manager, _gemini_allowed_tools
@@ -3570,6 +3593,7 @@ def _create_phone_controller(routing):
 
     return PhoneController(routing, snapshot=_state.versioned_snapshot,
                            answer=answer, end=end, make_voice=voice, connect=connect,
+                           call_ready=call_ready,
                            transcript_sink=_persist_transcript, timing_sink=timing, ledger=_request_ledger,
                            full_transcripts=bool(_runtime_config and _runtime_config.full_transcripts))
 

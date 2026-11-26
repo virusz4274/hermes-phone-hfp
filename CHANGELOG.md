@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep automatic Bluetooth reconnect attempts separate from call handling so
+  slow connection replies cannot delay answering or voice startup. Wait for
+  the initial caller lookup before routing recovered calls, and close only the
+  timed-out RFCOMM connection so cleanup cannot disconnect its replacement.
 - Prevent queued HFP commands, including `ATA`, from being lost when the event
   loop delays completion beyond the RFCOMM writer's polling timeout. Retain the
   pending queue read until delivery or shutdown, with a deterministic regression

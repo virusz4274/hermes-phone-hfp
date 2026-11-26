@@ -1,11 +1,20 @@
 import asyncio
+import socket
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 from hfp_mcp import server
 from hfp_mcp.audio.sco import AudioManager
 from hfp_mcp.contracts import RequestLedger
 from hfp_mcp.media import MediaLeaseManager
-from hfp_mcp.hfp.session import ATCommandError, ATCommandTimeout
+from hfp_mcp.bluez.profile import RFCOMMConnectionRegistry
+from hfp_mcp.hfp.session import (
+    ATCommandBroker,
+    ATCommandError,
+    ATCommandTimeout,
+    RFCOMMThread,
+)
 from hfp_mcp.settings import RuntimeConfig
 from hfp_mcp.state import CallDirection, CallState, ConnectionState, HFPState
 
@@ -405,6 +414,181 @@ async def test_connect_timeout_resets_state_and_allows_retry(monkeypatch):
     assert second["ok"] is False and second["retryable"] is True
     assert state.connection_state == ConnectionState.DISCONNECTED
     assert calls.count(("connect", address)) == 2
+    assert ("disconnect", address) not in calls
+
+
+async def test_connect_timeout_closes_only_its_accepted_rfcomm_socket(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    attempt_generation = state.set_connecting(address)
+    registry = RFCOMMConnectionRegistry()
+    closed = []
+    disconnected = []
+
+    def close_connection(target, *, expected_socket):
+        closed.append((target, expected_socket))
+        return registry.close(target, expected_socket=expected_socket)
+
+    owned, peer = socket.socketpair()
+    try:
+        generation = state.set_connected(address, owned)
+        assert generation > attempt_generation
+        assert registry.claim(address, owned)
+        loop = asyncio.get_running_loop()
+        events, commands = asyncio.Queue(), asyncio.Queue()
+        broker = ATCommandBroker(state, command_queue=commands)
+        context = server.RFCOMMConnectionContext(
+            address, generation, owned, loop, events, commands, broker,
+        )
+        thread = RFCOMMThread(
+            state, owned, generation=generation, loop=loop,
+            event_queue=events, command_queue=commands,
+        )
+        monkeypatch.setattr(server, "_state", state)
+        monkeypatch.setattr(server, "_connection_context", context)
+        monkeypatch.setattr(server, "_rfcomm_threads", {generation: thread})
+        monkeypatch.setattr(server, "_rfcomm_thread", thread)
+        monkeypatch.setattr(server, "_dispatcher_tasks", {})
+        monkeypatch.setattr(server, "_dispatcher_task", None)
+        monkeypatch.setattr(server, "_session_tasks", {})
+        monkeypatch.setattr(server, "_at_broker", broker)
+        monkeypatch.setattr(
+            server, "_profile_ref", SimpleNamespace(close_connection=close_connection),
+        )
+        monkeypatch.setattr(
+            server, "_manager",
+            SimpleNamespace(disconnect_device=lambda target: disconnected.append(target)),
+        )
+
+        await server._recover_timed_out_connection(address)
+
+        assert state.connection_state == ConnectionState.DISCONNECTED
+        assert server._connection_context is None
+        assert server._rfcomm_threads == {}
+        assert owned.fileno() == -1
+        assert registry.active_addresses() == ()
+        assert closed == [(address, owned)]
+        assert disconnected == []
+    finally:
+        registry.close_all()
+        owned.close()
+        peer.close()
+
+
+async def test_connect_ready_at_timeout_boundary_preserves_active_call(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    calls = []
+    owned, peer = socket.socketpair()
+    try:
+        def connect_device(target):
+            calls.append(("connect", target))
+            state.set_connected(target, owned)
+
+        async def complete_at_timeout(_predicate, timeout_seconds, interval=0.25):
+            stale_status = state.snapshot()
+            state.set_handshake_complete(state.connection_generation)
+            state.set_call_state(CallState.ACTIVE)
+            return {
+                "ok": False,
+                "error": f"Timed out after {timeout_seconds:g}s",
+                "status": stale_status,
+            }
+
+        monkeypatch.setattr(server, "_state", state)
+        monkeypatch.setattr(server, "_runtime_config", RuntimeConfig(device_address=address))
+        monkeypatch.setattr(server, "_connection_control_locks", {})
+        monkeypatch.setattr(server, "_connection_context", None)
+        monkeypatch.setattr(server, "_profile_ref", None)
+        monkeypatch.setattr(server, "_wait_for_status", complete_at_timeout)
+        monkeypatch.setattr(
+            server, "_manager", SimpleNamespace(
+                connect_device=connect_device,
+                disconnect_device=lambda target: calls.append(("disconnect", target)),
+            ),
+        )
+
+        result = await server.connect_and_wait(address, 1.0)
+
+        assert result["ok"] is True
+        assert state.connection_state == ConnectionState.CONNECTED
+        assert state.call_state == CallState.ACTIVE
+        assert state.call_id is not None
+        assert owned.fileno() >= 0
+        assert calls == [("connect", address)]
+    finally:
+        owned.close()
+        peer.close()
+
+
+async def test_connect_timeout_cannot_disconnect_queued_replacement(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    state.set_connecting(address)
+    accepted = asyncio.Event()
+    ready_for_disconnect = threading.Event()
+    disconnected = []
+    replacement, peer = socket.socketpair()
+    try:
+        def accept_replacement():
+            generation = state.set_connected(address, replacement)
+            state.set_handshake_complete(generation)
+            state.set_call_state(CallState.ACTIVE)
+            ready_for_disconnect.set()
+            accepted.set()
+
+        def disconnect_device(target):
+            # A device-wide cleanup acts on whichever generation now owns HFP.
+            if ready_for_disconnect.wait(2):
+                disconnected.append(target)
+                replacement.close()
+                state.set_disconnected(state.connection_generation)
+
+        monkeypatch.setattr(server, "_state", state)
+        monkeypatch.setattr(server, "_connection_context", None)
+        monkeypatch.setattr(server, "_profile_ref", None)
+        monkeypatch.setattr(
+            server, "_manager", SimpleNamespace(disconnect_device=disconnect_device),
+        )
+        asyncio.get_running_loop().call_soon(accept_replacement)
+
+        await server._recover_timed_out_connection(address)
+        await asyncio.wait_for(accepted.wait(), 1)
+
+        assert state.connection_state == ConnectionState.CONNECTED
+        assert state.call_state == CallState.ACTIVE
+        assert replacement.fileno() >= 0
+        assert disconnected == []
+    finally:
+        replacement.close()
+        peer.close()
+
+
+async def test_explicit_phone_disconnect_still_disconnects_bluez_profile(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    state.connected_address = address
+    state.connection_state = ConnectionState.CONNECTED
+    calls = []
+
+    async def cleanup_audio():
+        calls.append(("audio_cleanup", None))
+
+    monkeypatch.setattr(server, "_state", state)
+    monkeypatch.setattr(server, "_connection_context", None)
+    monkeypatch.setattr(server, "_connection_control_locks", {})
+    monkeypatch.setattr(server, "_cleanup_all_audio_sessions", cleanup_audio)
+    monkeypatch.setattr(
+        server, "_manager", SimpleNamespace(
+            disconnect_device=lambda target: calls.append(("disconnect", target)),
+        ),
+    )
+
+    result = await server.disconnect_phone()
+
+    assert result == {"ok": True}
+    assert calls == [("disconnect", address), ("audio_cleanup", None)]
+    assert state.connection_state == ConnectionState.DISCONNECTED
 
 
 async def test_hfp_handshake_wins_over_incomplete_bluez_connect_reply(monkeypatch):

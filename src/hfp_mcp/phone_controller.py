@@ -27,6 +27,7 @@ class PhoneController:
         end,
         make_voice,
         connect=None,
+        call_ready=None,
         api_factory=HermesAPI,
         transcript_sink=None,
         timing_sink=None,
@@ -44,6 +45,7 @@ class PhoneController:
         self.transcript_sink, self.timing_sink = transcript_sink, timing_sink
         self._ending_call_id = None
         self.snapshot, self.answer, self.end = snapshot, answer, end
+        self.call_ready = call_ready or (lambda state: True)
         self.make_voice, self.connect, self.api_factory = (
             make_voice,
             connect,
@@ -68,6 +70,8 @@ class PhoneController:
         self._lock = asyncio.Lock()
         self._authority_lock = asyncio.Lock()
         self._next_connect = 0.0
+        self._reconnect_task = None
+        self._closing = False
         self.suspended = 0
         self.excluded_call_id = None
         self.pending_outbound_context = {}
@@ -145,10 +149,15 @@ class PhoneController:
         self.task = asyncio.create_task(self.watch(), name="hfp-phone-controller")
 
     async def close(self):
+        self._closing = True
         if self.task:
             self.task.cancel()
             with suppress(asyncio.CancelledError):
                 await self.task
+        if self._reconnect_task:
+            self._reconnect_task.cancel()
+            await asyncio.gather(self._reconnect_task, return_exceptions=True)
+            self._reconnect_task = None
         await self.finish()
         for task in list(self.memory_tasks):
             task.cancel()
@@ -174,6 +183,43 @@ class PhoneController:
             call.get("remote_number") if call.get("remote_number_verified") else None
         )
         return call.get("id"), call.get("state"), number
+
+    def _can_reconnect(self, state):
+        call = state.get("call", {})
+        return (
+            not self._closing
+            and not self.suspended
+            and self.config.auto_reconnect
+            and self.connect is not None
+            and self.call_id is None
+            and state.get("connection", {}).get("state") == "disconnected"
+            and call.get("id") is None
+            and call.get("state") == "idle"
+        )
+
+    def _maybe_start_reconnect(self, state):
+        if (
+            self._can_reconnect(state)
+            and time.monotonic() >= self._next_connect
+            and (self._reconnect_task is None or self._reconnect_task.done())
+        ):
+            self._reconnect_task = asyncio.create_task(
+                self._run_reconnect(), name="hfp-phone-reconnect"
+            )
+
+    async def _run_reconnect(self):
+        try:
+            # A call or suspension may have arrived after the task was scheduled.
+            if not self._can_reconnect(self.snapshot()):
+                return
+            self._next_connect = time.monotonic() + 30
+            result = await self.connect()
+            if isinstance(result, dict) and result.get("ok") is False:
+                log.warning("Automatic HFP reconnect failed: %s", result.get("error"))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Automatic HFP reconnect failed")
 
     async def watch(self):
         while True:
@@ -205,20 +251,19 @@ class PhoneController:
                     await self.end(self.call_id)
                     await self.finish()
                     continue
-                if call_id != self._seen:
-                    self._seen, self._arrived = call_id, time.monotonic()
                 if not call_id or phase not in {"incoming", "active"}:
-                    if (
-                        self.config.auto_reconnect
-                        and self.connect
-                        and time.monotonic() >= self._next_connect
-                    ):
-                        if state.get("connection", {}).get("state") == "disconnected":
-                            self._next_connect = time.monotonic() + 30
-                            await self.connect()
+                    if not call_id:
+                        self._seen = None
+                    self._maybe_start_reconnect(state)
                     await asyncio.sleep(0.2)
                     continue
                 if not self.call_id:
+                    if not self.call_ready(state):
+                        self._seen = None
+                        await asyncio.sleep(0.2)
+                        continue
+                    if call_id != self._seen:
+                        self._seen, self._arrived = call_id, time.monotonic()
                     if not number and time.monotonic() - self._arrived < 2:
                         await asyncio.sleep(0.2)
                         continue
