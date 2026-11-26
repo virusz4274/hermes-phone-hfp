@@ -108,8 +108,9 @@ Calendar, booking, and custom business workflows are supplied by standard Hermes
 ## Development
 
 See [TODO](TODO.md) and the [implementation backlog](docs/implementation-backlog.yaml)
-for implemented groundwork, remaining reliability/office features, and separate
-automated, deployment, and live acceptance evidence.
+for remaining reliability/office features and separate automated, deployment,
+and live acceptance work. Completed items and passed checks are kept in the
+[completion archive](docs/implementation-completed.yaml).
 
 The [classic voice expansion design](docs/classic-voice-expansion.md) analyzes
 reusing Hermes voice-model routing and streaming speech for headless phone calls.

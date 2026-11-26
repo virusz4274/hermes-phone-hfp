@@ -4,6 +4,14 @@ Prepared: 2026-10-27. Status: implementation plan; all work packages pending.
 Branch: `development`. Source baseline and supporting analysis are recorded in
 [classic-voice-expansion.md](classic-voice-expansion.md).
 
+Reconciled 2026-11-27: the current Hermes persistence migration is completed
+separately as `COMPAT-01`; it does not implement the CV milestones below. Classic
+voice is currently disabled when exact admitted-run identity is unavailable
+(`COMPAT-02`). This remains a future feature plan. Its October baseline and
+proposed native contracts need revalidation against the selected Hermes revision
+before implementation. See [current feature availability](compatibility.md#deferred-run-identity)
+and [completed implementation evidence](implementation-completed.yaml).
+
 ## Intended result
 
 An existing `voice: classic` route on the VM accepts Bluetooth phone speech,
@@ -46,7 +54,7 @@ flowchart LR
 | Incremental output | Reuse native SSE sequences, cursors and bounded replay through a task-authorized bridge |
 | Speech providers | Resolve and invoke Hermes providers inside the routed Hermes profile |
 | Audio | SCO remains 8 kHz mono s16le; adapt provider formats at explicit boundaries |
-| Unsupported capabilities | Preserve existing file classic behavior with a visible capability limitation; do not claim voice-model routing when it is absent |
+| Unsupported capabilities | Retain file classic only when native execution authority is available; otherwise report it unavailable. Missing voice-model routing remains a separate capability limitation |
 | Defaults | Preserve `classic`/`gemini_live` route names and existing defaults; no automatic migration of active routes |
 | Storage | Add versioned task metadata to existing records; avoid a second transcript store, scheduler or native-event journal |
 
@@ -122,8 +130,9 @@ Change `voice_backends.py`, `phone_controller.py`, `hermes_api.py`,
    and owner-chat tasks do not inherit it. Continuing an already authorized run
    after hangup preserves its original admission; this adds no new continuation grant.
 
-On an older Hermes without voice-intent support, existing file classic may still
-run on its main model. Report the missing voice-route capability explicitly.
+On a Hermes runtime with verified execution authority but no voice-intent
+support, existing file classic may still run on its main model. Without exact
+run identity it remains unavailable. Report the missing voice-route capability explicitly.
 Do not substitute manual model overrides or change the profile default to hide
 the missing contract. Full integration acceptance requires CV-00 support.
 

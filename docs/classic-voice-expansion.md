@@ -6,6 +6,13 @@ changed or deployed by this document.
 The [implementation plan](classic-voice-integration-plan.md) defines the work
 packages, dependencies, native admission contract and acceptance gates.
 
+Status reconciled 2026-11-27: this remains supporting analysis for unfinished
+classic voice work. The separate `COMPAT-01` persistence migration is complete,
+but does not implement voice-model routing or streamed speech. The current Hermes
+target disables classic execution without exact admitted-run identity, deferred
+as `COMPAT-02`. Source observations below describe the October baseline and need
+revalidation before implementation; see [current compatibility](compatibility.md#deferred-run-identity).
+
 ## Objective
 
 Expand the existing `classic` phone backend so a headless Hermes installation
@@ -50,8 +57,8 @@ The analysis inspected phone revision
 source checkout at `085f562af53a6fedadac3681e2c498fc71316132`. The inspected Hermes
 tracked working tree was clean. These are source observations, not evidence that
 the deployed VM runs those revisions or that live providers have passed checks.
-The older tested revisions in [compatibility.md](compatibility.md) retain their
-separate meaning.
+[Compatibility guidance](compatibility.md) records the current target and
+limitations separately from this historical analysis baseline.
 
 | Source | Observation |
 | --- | --- |
@@ -72,9 +79,9 @@ underlying speech services can run on the VM. Its GPT-Live section describes a
 Desktop-specific conversation path; that setting is not a generic headless
 Bluetooth voice service.
 
-## Current classic behavior and gaps
+## Inspected classic behavior and remaining gaps
 
-The existing path already avoids a daemon-side Gemini connection:
+The inspected file classic path avoided a daemon-side Gemini connection:
 
 ```mermaid
 flowchart LR
