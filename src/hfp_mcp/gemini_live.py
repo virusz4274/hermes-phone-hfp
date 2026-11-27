@@ -2283,7 +2283,7 @@ def _function_declarations(allowed_tools: Iterable[str] | None = None) -> list[d
         "phone_session": {"name": "phone_session", "description": "Manage this phone conversation and linked native Hermes session. new/clear preserves archives; delete removes phone history but keeps saved facts. New/clear/delete requires a separate subsequent spoken confirmation before confirm(token). compact uses native Hermes task compaction and preserves dialogue.",
             "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "new", "clear", "delete", "compact", "confirm", "cancel"]}, "confirmation_token": {"type": "string"}}, "required": ["action"]}},
         "hermes_task": {"name": "hermes_task", "description": "Look up authoritative task status, steer or cancel a selected task, or designate it to continue after hangup. Supply task_id when more than one matches. Interrupted announcements never change a completed outcome. Steering acceptance does not guarantee it was applied.",
-            "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "steer", "cancel", "continue", "wait"]}, "task_id": {"type": "string"}, "text": {"type": "string"}}, "required": ["action"]}},
+            "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["status", "steer", "cancel", "continue", "wait"]}, "task_id": {"type": "string"}, "text": {"type": "string"}, "label": {"type": "string", "description": "Optional replacement label when steering; omit to keep the existing task label. Nonempty text, displayed up to 120 characters."}}, "required": ["action"]}},
     })
     if "hermes_task" in allowed:
         declarations["ask_hermes"]["parameters"]["properties"].update({
@@ -2292,7 +2292,7 @@ def _function_declarations(allowed_tools: Iterable[str] | None = None) -> list[d
             "task_id": {"type": "string", "description": "Original task ID for a correction, follow-up or replacement; obtain from task status."},
             "continue_after_call": {"type": "boolean", "description": "Infer true for substantial work or saving a schedule that should proceed independently after hangup. Notifications follow Hermes's configured gateway and reminder delivery policy; call-only reminders send no gateway messages. No special caller wording required. Normal approvals still apply."},
             'wait_for_confirmation': {'type': 'boolean', 'description': 'True when the caller explicitly wants the call kept open until task confirmation; remote hangup and call limits still apply'},
-            "label": {"type": "string", "description": "Short descriptive task label for progress and results."},
+            "label": {"type": "string", "description": "Nonempty descriptive label, displayed up to 120 characters. Omit on corrections/follow-ups to preserve the selected task label."},
         })
         declarations["ask_hermes"]["description"] = declarations["ask_hermes"]["description"].replace(
             "Wait for the synchronous result before telling the caller an outcome.",

@@ -975,11 +975,13 @@ def register(ctx):
             tasks.registry.schedule_receipt(binding['run_id'], {
                 'callback_id': callback.get('id'), 'reminder_job_id': callback.get('reminder_job_id') or reminder.get('job_id'),
                 'status': result.get('status', verification.get('status', 'unverified')),
-                'verified': verification.get('status') == 'applied' or (verification.get('verified') is True
-                            and verification.get('matches', True) is True),
+                'verified': result.get('ok') is not False and (verification.get('status') == 'applied' or
+                            (verification.get('verified') is True and verification.get('matches', True) is True)),
+                'effective_verified': verification.get('effective_verified') is True,
                 'requested_run_at': verification.get('requested_run_at'),
                 'callback_run_at': verification.get('callback_run_at'),
                 'reminder_run_at': verification.get('reminder_run_at', verification.get('run_at')),
+                'notification_run_at': verification.get('notification_run_at'),
                 'timezone': result.get('timezone', 'UTC'),
                 'delivery': result.get('delivery'),
                 'destination': result.get('destination'),
@@ -1083,9 +1085,13 @@ def register(ctx):
 
     def reschedule_callback(args, **kwargs):
         try:
-            return schedule_result(bridge.workflows.reschedule(args), kwargs)
-        except Exception as exc:
-            return schedule_result({'ok': False, 'message': 'Schedule change is not verified; inspect status before retrying', 'error': str(exc)}, kwargs)
+            result = bridge.workflows.reschedule(args)
+        except Exception:
+            result = bridge.workflows.failed_reschedule(args)
+        try:
+            return schedule_result(result, kwargs)
+        except PermissionError:
+            return json.dumps({'ok': False, 'status': 'unverified', 'message': 'Schedule change unavailable or denied.'})
 
     def apply_followup(args, **kwargs):
         try:

@@ -178,7 +178,8 @@ class PhoneConversation:
                 self.controller.binding["session_id"], self.conversation["id"], submit=True,
                 text=envelope, request_id=request.request_id,
                 relationship=args.get("relationship", "new"), task_id=args.get("task_id"),
-                continue_after_call=args.get("continue_after_call", False), label=args.get("label", "Phone task")))
+                continue_after_call=args.get("continue_after_call", False),
+                **({"label": args["label"]} if "label" in args else {})))
             self.notifications.add(launch)
             self.admissions.add(launch)
             launch.add_done_callback(self.admissions.discard)
@@ -260,7 +261,7 @@ class PhoneConversation:
             await self.sync_tasks()
             return {'status': 'ok', 'message': 'The call will stay open while task confirmation is pending. You may still explicitly request immediate hangup.'}
         result = await self.controller.api.phone_tasks(self.controller.binding["session_id"],
-            self.conversation["id"], **{k: v for k,v in args.items() if k in {"action", "task_id", "text"}})
+            self.conversation["id"], **{k: v for k,v in args.items() if k in {"action", "task_id", "text", "label"}})
         if args.get("action", "status") == "status":
             if not args.get("task_id"): self.tasks = result["tasks"]
             return {**result, "message": "Authoritative native task lookup; unavailable means unknown, not pending or completed."}

@@ -459,11 +459,13 @@ class PhoneWorkflows:
 
     def receipt(self, row):
         plan = row.get('delivery_plan')
-        return {'ok': row['status'] == 'scheduled', 'callback': self.public(row),
+        snapshot = self.public(row)
+        scheduled = snapshot['status'] == 'scheduled' and (snapshot.get('verification') or {}).get('verified') is True
+        return {'ok': scheduled, 'callback': snapshot,
                 'delivery': plan['mode'] if plan else 'both',
                 'destination': plan.get('gateway') if plan else None,
-                'status': row['status'], 'timezone': row['timezone'], 'verification': row.get('verification'),
-                'reminder': {'scheduled': row['status'] == 'scheduled',
+                'status': snapshot['status'], 'timezone': row['timezone'], 'verification': snapshot.get('verification'),
+                'reminder': {'scheduled': scheduled,
                              'job_id': row.get('notification_job_id') or row['cron_job_id'],
                              'delivery': plan['mode'] if plan else 'telegram',
                              'destination': plan.get('gateway') if plan else None,
@@ -471,20 +473,91 @@ class PhoneWorkflows:
                              'kind': 'reminder_and_callback' if row.get('notification_job_id') else 'call_objective'}}
 
     def public(self, row):
+        """Project live pending schedule health without mutating workflow intent.
+
+        Persisting a read-time hold could make reconciliation republish a deleted
+        job. Missing or unreadable jobs therefore change only this projection.
+        """
         snapshot = self.store.public(row)
-        components = {}
+        components, observations, times = {}, {}, {}
         for name, job_id in (('callback', row.get('cron_job_id')), ('gateway_reminder', row.get('notification_job_id'))):
             if not job_id:
                 continue
             try:
                 job = self.jobs.get(job_id)
+                observations[name] = job
                 components[name] = {'job_id': job_id, 'state': job.get('state') if job else 'missing'}
                 if job:
                     components[name].update({k: job.get(k) for k in ('last_status', 'last_error', 'last_delivery_error')})
+                    try:
+                        instant = self.jobs.instant(job)
+                        if type(instant) in (int, float) and math.isfinite(instant):
+                            times[name] = instant
+                    except Exception:
+                        pass  # A missing time does not erase evidence that a notification was consumed.
             except Exception:
                 components[name] = {'job_id': job_id, 'state': 'unavailable'}
+                observations[name] = None
+                times.pop(name, None)
         snapshot['components'] = components
+        if row['status'] in {'scheduled', 'holding'}:
+            required = ['callback']
+            notification = observations.get('gateway_reminder')
+            if row.get('notification_job_id') and not row.get('notification_claimed') and (
+                not notification or (not notification.get('last_run_at')
+                    and notification.get('state') not in {'completed', 'error'})
+            ):
+                required.append('gateway_reminder')
+            verified = row['status'] == 'scheduled'
+            reason = 'schedule_held' if not verified else None
+            for name in required:
+                job = observations.get(name)
+                expected = row.get('notification_run_at') if name == 'gateway_reminder' else row['run_at']
+                if not job:
+                    verified, reason = False, 'native_job_' + components.get(name, {}).get('state', 'missing')
+                elif (job.get('state') != 'scheduled' or job.get('last_run_at')
+                        or job.get('fire_claim') or job.get('run_claim')):
+                    verified, reason = False, 'native_job_not_pending'
+                elif name not in times or not same_instant(times[name], expected):
+                    verified, reason = False, 'native_schedule_mismatch'
+            verification = dict(row.get('verification') or {})
+            change = row.get('schedule_change') or {}
+            verification.update(verified=verified, effective_verified=verified,
+                status='applied' if verified else 'unverified',
+                requested_run_at=change.get('requested_run_at') if change.get('status') == 'pending' else row['run_at'],
+                callback_run_at=times.get('callback'), reminder_run_at=times.get('callback'),
+                notification_run_at=times.get('gateway_reminder'), timezone=row['timezone'], scheduler='hermes')
+            if reason:
+                verification['reason'] = reason
+            else:
+                verification.pop('reason', None)
+            snapshot['verification'] = verification
+            if not verified:
+                snapshot['status'] = snapshot['workflow_status'] = 'holding'
         return snapshot
+
+    def failed_reschedule(self, args):
+        """Return only authorized observations, never finalize or repeat a move."""
+        unavailable = {'ok': False, 'status': 'unverified',
+                       'message': 'Schedule change unavailable or denied; inspect its status before retrying.'}
+        try:
+            row = self.store.get(args['callback_id'])
+            self.authorize(row, result=True)
+            result = self.receipt(row)
+            self.authorize(self.store.get(row['id']), result=True)
+        except Exception:
+            return unavailable
+        try:
+            requested = parse_time(args['run_at'])
+        except (KeyError, TypeError, ValueError):
+            requested = None
+        verification = dict(result.get('verification') or {})
+        effective = result['callback']['status'] == 'scheduled' and verification.get('verified') is True
+        verification.update(verified=False, status='unverified', requested_run_at=requested,
+                            effective_verified=effective)
+        result.update(ok=False, status='unverified', verification=verification,
+                      message='Schedule change is not verified; inspect status before retrying.')
+        return result
 
     def fenced_all(self, job_ids, action):
         """Acquire component firing fences in a stable order; never block a firing job."""
@@ -527,11 +600,13 @@ class PhoneWorkflows:
     def reschedule(self, args):
         payload = dict(args)
         op = validate_request_id(args['request_id'])
+        key = args['callback_id']
+        row = self.store.get(key)
+        self.authorize(row, result=True)
         previous = self.store.begin_operation(op, payload)
         if previous is not None:
             return previous
-        key, target = args['callback_id'], parse_time(args['run_at'])
-        row = self.store.get(key)
+        target = parse_time(args['run_at'])
         self.authorize(row)
         components = self.pending_components(row)
         def change():

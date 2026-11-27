@@ -21,6 +21,12 @@ from .hermes_api import HermesAPI
 TERMINAL = {"completed", "failed", "cancelled", "interrupted", "uncertain"}
 
 
+def _task_label(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('task label must be a nonempty string')
+    return value.strip()[:120]
+
+
 class TaskCapacity:
     """Atomic host-wide slots in the existing daemon ledger, including other gateways."""
     def __init__(self, path, owner):
@@ -205,6 +211,7 @@ class GatewayTasks:
             text = body['text']
             if not key or len(key) > 200 or not isinstance(text, str) or not text.strip() or len(text) > 48000:
                 raise ValueError('invalid task request')
+            label = _task_label(body['label']) if 'label' in body else None
             task_id = hashlib.sha256((binding_id + ':' + key).encode()).hexdigest()[:32]
             fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
             old = self.registry.get(task_id)
@@ -232,7 +239,7 @@ class GatewayTasks:
                         await self.stop(target)
                         return {'status': 'stopping', 'task_id': target['task_id'],
                             'message': 'The original task is stopping. Replacement has not started; check status before submitting it.'}
-                    return await self.steer(target, text)
+                    return await self.steer(target, text, label=label)
                 root = target['session_id']
             else:
                 root = primary
@@ -260,7 +267,9 @@ class GatewayTasks:
             row = dict(task_id=task_id, request_id=key, conversation_id=conversation, session_id=root, parent_binding=binding_id,
                 binding_id=child, fingerprint=fingerprint, status='submitting', created_at=time.time(),
                 continue_after_call=continued, expires_at=time.time()+self.bridge.config.background_task_minutes*60 if continued else None,
-                label=str(body.get('label') or 'Phone task')[:120], delivery='pending' if continued else 'not_requested',
+                label=label if label is not None else (
+                    target['label'] if target and relation in {'follow_up', 'correction'} else 'Phone task'),
+                delivery='pending' if continued else 'not_requested',
                 message='Submitting to Hermes; acceptance and completion are not yet confirmed.')
             if not await asyncio.to_thread(self.capacity.reserve, task_id, self.bridge.config.max_phone_tasks):
                 self.store.revoke(child)
@@ -324,7 +333,7 @@ class GatewayTasks:
             self.capacity.release(row['task_id'])
         return self.registry.public(self.registry.get(row['task_id']))
 
-    def start_correction(self, row, state, text):
+    def start_correction(self, row, state, text, *, label=None):
         """Consume only confirmed undelivered input, never repeat the original run.
 
         Called under the task's run lock, before retiring its existing grant.
@@ -348,6 +357,8 @@ class GatewayTasks:
             'status': 'submitting', 'approval': None, 'pending_steer': text,
             'message': 'The previous run finished before applying the correction. '
                        'Submitting the correction as a follow-up; the change is not yet confirmed.'}
+        if label is not None:
+            updated['label'] = _task_label(label)
         with self.store._lock, self.store.db:
             # Copy the original grant without extending its expiry or changing
             # caller, policy, persistence, call date, timezone or managed session.
@@ -369,11 +380,23 @@ class GatewayTasks:
         self.spawn(self.launch(updated, text, binding['caller_id']))
         return updated
 
-    async def steer(self, row, text):
+    def steering_target(self, expected):
+        """Read the same admitted attempt after I/O without reviving ended work."""
+        current = self.registry.get(expected['task_id'])
+        if (not current or current.get('run_id') != expected.get('run_id')
+                or current['binding_id'] != expected['binding_id']):
+            raise PermissionError('task execution changed while steering')
+        if current['status'] not in TERMINAL and current['status'] != 'stopping':
+            self.store.run_binding(current['run_id'])
+        return current
+
+    async def steer(self, row, text, *, label=None):
+        label = _task_label(label) if label is not None else None
         async with self.run_lock(row['task_id']):
             row = self.registry.get(row['task_id'])
             if row['status'] in TERMINAL or row['status'] == 'stopping' or not row.get('run_id'):
                 raise ValueError('Task is not accepting steering; check status and use an explicit follow-up for a completed task.')
+            self.store.run_binding(row['run_id'])
             try:
                 result = await self.api.steer(row['run_id'], text)
             except httpx.HTTPStatusError as exc:
@@ -381,13 +404,22 @@ class GatewayTasks:
                 # A timeout is ambiguous and must never take this fallback.
                 if exc.response.status_code != 409: raise
                 state = await self.api.request('GET', 'v1/runs/' + row['run_id'])
-                current = self.registry.get(row['task_id'])
-                if state['status'] != 'completed' or state.get('pending_steer'): raise
-                return self.registry.public(self.start_correction(current, state, text))
+                with self.store._lock:
+                    current = self.steering_target(row)
+                    if current['status'] in TERMINAL or current['status'] == 'stopping':
+                        return self.registry.public(current)
+                    if state['status'] != 'completed' or state.get('pending_steer'): raise
+                    return self.registry.public(self.start_correction(current, state, text, label=label))
             if not result.get('accepted'):
                 raise ValueError('native steering not accepted')
-            return {**self.registry.public(self.registry.get(row['task_id'])),
-                'status': 'pending', 'message': 'Correction accepted for delivery; not yet confirmed applied.'}
+            with self.store._lock:
+                current = self.steering_target(row)
+                if current['status'] in TERMINAL or current['status'] == 'stopping':
+                    return self.registry.public(current)
+                if label is not None:
+                    current = self.registry.update(current['task_id'], label=label)
+                return {**self.registry.public(current), 'status': 'pending',
+                    'message': 'Correction accepted for delivery; not yet confirmed applied.'}
 
     async def refresh(self, row):
         async with self.run_lock(row['task_id']):
@@ -486,7 +518,8 @@ class GatewayTasks:
         if action == 'steer':
             text = body.get('text')
             if not isinstance(text, str) or not text.strip() or len(text) > 8000: raise ValueError('invalid correction')
-            return await self.steer(target, text)
+            label = _task_label(body['label']) if 'label' in body else None
+            return await self.steer(target, text, label=label)
         if action == 'approve':
             if body.get('choice') not in {'once', 'deny'}: raise ValueError('invalid approval')
             return await self.api.request('POST', 'v1/runs/' + target['run_id'] + '/approval',

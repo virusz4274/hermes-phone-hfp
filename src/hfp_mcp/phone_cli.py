@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
@@ -38,15 +39,19 @@ def main(argv):
         parser.add_argument("--config", type=Path)
         parser.add_argument("--outgoing", action="store_true", help="Explain an owner-requested outgoing destination")
         args = parser.parse_args(argv[1:])
-        config = RoutingConfig.load(args.config)
-        print(
-            json.dumps(
+        try:
+            config = RoutingConfig.load(args.config)
+            result = (
                 config.explain(args.number, outbound=args.outgoing)
                 if args.action == "explain"
-                else {"valid": True, "enabled": config.enabled},
-                indent=2,
+                else {"valid": True, "enabled": config.enabled}
             )
-        )
+        except ValueError as exc:
+            parser.error(str(exc))
+        except OSError:
+            print("hfp-mcp route: could not read configuration; check its path and permissions", file=sys.stderr)
+            return 1
+        print(json.dumps(result, indent=2))
     elif argv[0] == "caller":
         parser.add_argument("action", choices=["inspect", "forget"])
         parser.add_argument("--profile", required=True)
