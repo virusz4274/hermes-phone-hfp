@@ -13,6 +13,8 @@
   installation and data through native guards while retaining unrelated Hermes
   state and Bluetooth pairing. Document clean reinstallation; no legacy-data
   migration is provided.
+- Publish the plugin's portable dependencies before running managed Hermes
+  compatibility checks, so combined installation also works after a full reset.
 
 - Target Hermes `c925e8bbc4`: replace deprecated session storage with typed
   persistence APIs, use shared manual compression and guarded deletion, and

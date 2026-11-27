@@ -131,9 +131,6 @@ if [ -n "$PLUGIN_HOME" ]; then
     PREPARE_ARGS+=(--hermes-home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER")
 fi
 CANDIDATE="$("${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" "${PREPARE_ARGS[@]}")"
-if [ -n "$PLUGIN_HOME" ]; then
-    "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" python3 "$REPO_DIR/scripts/check_hermes.py" --hermes "$HERMES_LAUNCHER"
-fi
 "${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" activate --repo "$REPO_DIR" --environment "$CANDIDATE"
 
 echo "==> Installing private service configuration"
@@ -214,6 +211,9 @@ if [ -n "$PLUGIN_HOME" ]; then
     fi
     SERVICE_CUTOVER=true
     "${USER_RUN[@]}" python3 "$SCRIPT_DIR/install_hermes.py" --home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER"
+    # A clean Hermes home has no portable HFP dependencies until PM publishes
+    # the plugin. Check compatibility only after its managed graph is ready.
+    "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" python3 "$REPO_DIR/scripts/check_hermes.py" --hermes "$HERMES_LAUNCHER"
     if $GATEWAY_WAS_ACTIVE; then
         "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" "$HERMES_LAUNCHER" gateway start
     fi

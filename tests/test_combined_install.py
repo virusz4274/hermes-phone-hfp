@@ -1,0 +1,171 @@
+"""Run the real combined-install cutover with disposable files and fake services."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.fixture
+def combined_install(tmp_path):
+    source = Path(__file__).resolve().parents[1]
+    script = (source / "setup/install.sh").read_text()
+    # Include preparation so a check placed before PM publication is exercised.
+    # Exclude the privileged host-package/configuration prelude and live probes.
+    fragment = script[script.index('CANDIDATE="$('):script.index('\nif ! runuser', script.index('CANDIDATE="$('))]
+    failure_handler = script[script.index("on_install_failure() {"):script.index("trap on_install_failure EXIT")]
+    repo = tmp_path / "checkout with spaces"
+    setup = repo / "setup"
+    setup.mkdir(parents=True)
+    (setup / "hfp-mcp.service").write_text((source / "setup/hfp-mcp.service").read_text())
+    user_home = tmp_path / "service home"
+    user_home.mkdir()
+    hermes_home = tmp_path / "clean hermes home"
+    hermes_home.mkdir()
+    events = tmp_path / "events.jsonl"
+    dependencies = hermes_home / "portable-dependencies"
+    assert not dependencies.exists()
+    dispatcher = tmp_path / "fake_commands.py"
+    dispatcher.write_text('''
+import json
+import os
+from pathlib import Path
+import sys
+
+mode, *args = sys.argv[1:]
+def record(event):
+    with Path(os.environ["INSTALL_EVENTS"]).open("a") as stream:
+        stream.write(json.dumps(event) + "\\n")
+
+if mode == "python":
+    program, *args = args
+    name = Path(program).name
+    if program == "-c":
+        print("")  # No configured phone: never exercise pairing or enrollment.
+    elif name == "runtime.py":
+        record(["runtime", args[0]])
+        if args[0] == "prepare":
+            print(str(Path(os.environ["INSTALL_REPO"]) / ".venv-candidate"))
+    elif name == "render_hfp_env.py":
+        if "--sync-token-file" in args:
+            Path(args[args.index("--sync-token-file") + 1]).write_text("synthetic-token")
+        else:
+            print("# Synthetic service environment")
+    elif name == "install_hermes.py":
+        record(["plugin", "publish"])
+        dependencies = Path(os.environ["INSTALL_DEPENDENCIES"])
+        dependencies.mkdir()
+        (dependencies / "phonenumbers.py").write_text("RESET_CHECK_DEPENDENCY = True\\n")
+    elif name == "check_hermes.py":
+        record(["native", "check"])
+        dependencies = Path(os.environ["INSTALL_DEPENDENCIES"])
+        assert (dependencies / "phonenumbers.py").is_file(), "PM dependency graph was not published"
+        sys.path[:0] = [str(dependencies), os.environ["INSTALL_SOURCE"]]
+        import phonenumbers
+        from hfp_mcp.phone_workflows import NativePhoneJobs
+        assert phonenumbers.RESET_CHECK_DEPENDENCY and NativePhoneJobs
+        record(["native", "source-imported"])
+        if os.environ["INSTALL_CHECK_FAILS"] == "1":
+            raise SystemExit(42)
+    else:
+        raise AssertionError("Unexpected Python command: " + program)
+elif mode == "systemctl":
+    record(["systemctl", *args])
+    if "is-active" in args:
+        raise SystemExit(0 if os.environ["INSTALL_GATEWAY_ACTIVE"] == "1" else 3)
+elif mode == "hermes":
+    record(["hermes", *args])
+else:
+    raise AssertionError("Unexpected fake command: " + mode)
+''')
+    python = repo / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/bash\nexec " + shlex.join([sys.executable, "-B", str(dispatcher), "python"]) + ' "$@"\n')
+    python.chmod(0o700)
+    harness = tmp_path / "combined_install.sh"
+    harness.write_text('''#!/bin/bash
+set -euo pipefail
+umask 077
+REPO_DIR="$INSTALL_REPO"
+SCRIPT_DIR="$REPO_DIR/setup"
+SERVICE_USER=offline-install-test
+SERVICE_GROUP=offline-install-test
+SERVICE_UID=987654321
+USER_HOME="$INSTALL_USER_HOME"
+USER_CONFIG_DIR="$USER_HOME/.config"
+USER_SYSTEMD_DIR="$USER_CONFIG_DIR/systemd/user"
+USER_ENV_FILE="$USER_CONFIG_DIR/hfp-mcp.env"
+USER_STATE_DIR="$USER_HOME/.local/state/hfp-mcp"
+PLUGIN_HOME="$INSTALL_HERMES_HOME"
+HERMES_LAUNCHER=hermes_stub
+BACKUP_DIR="$USER_HOME/backup"
+PREPARE_ARGS=(prepare --repo "$REPO_DIR" --hermes-home "$PLUGIN_HOME")
+SERVICE_CUTOVER=false
+GATEWAY_WAS_ACTIVE=false
+test_user_run() {
+    if [ "${1:-}" = env ]; then
+        shift
+        while [[ "${1:-}" == *=* ]]; do export "$1"; shift; done
+    fi
+    "$@"
+}
+USER_RUN=(test_user_run)
+runuser() {
+    while [ "$1" != -- ]; do shift; done
+    shift
+    test_user_run "$@"
+}
+python3() { "$INSTALL_PYTHON" -B "$INSTALL_DISPATCHER" python "$@"; }
+systemctl() { "$INSTALL_PYTHON" -B "$INSTALL_DISPATCHER" systemctl "$@"; }
+hermes_stub() { "$INSTALL_PYTHON" -B "$INSTALL_DISPATCHER" hermes "$@"; }
+install() { mkdir -p "$USER_CONFIG_DIR" "$USER_SYSTEMD_DIR" "$USER_STATE_DIR"; }
+chown() { :; }
+loginctl() { :; }
+sleep() { :; }
+bluetoothctl() { :; }
+''' + failure_handler + "trap on_install_failure EXIT\n" + fragment)
+
+    def run(*, gateway_active, check_fails):
+        env = {
+            "PATH": os.defpath, "HOME": str(user_home), "PYTHONDONTWRITEBYTECODE": "1",
+            "INSTALL_PYTHON": sys.executable, "INSTALL_DISPATCHER": str(dispatcher),
+            "INSTALL_REPO": str(repo), "INSTALL_USER_HOME": str(user_home),
+            "INSTALL_HERMES_HOME": str(hermes_home), "INSTALL_DEPENDENCIES": str(dependencies),
+            "INSTALL_SOURCE": str(source / "src"), "INSTALL_EVENTS": str(events),
+            "INSTALL_GATEWAY_ACTIVE": str(int(gateway_active)), "INSTALL_CHECK_FAILS": str(int(check_fails)),
+        }
+        result = subprocess.run(["bash", str(harness)], cwd=tmp_path, env=env,
+            capture_output=True, text=True, timeout=15)
+        recorded = [json.loads(line) for line in events.read_text().splitlines()]
+        return result, recorded
+
+    return run
+
+
+@pytest.mark.parametrize("gateway_active", [False, True])
+@pytest.mark.parametrize("check_fails", [False, True])
+def test_clean_combined_install_publishes_dependencies_before_check_and_starts_only_on_success(
+    combined_install, gateway_active, check_fails,
+):
+    result, events = combined_install(gateway_active=gateway_active, check_fails=check_fails)
+    assert events.index(["runtime", "prepare"]) < events.index(["plugin", "publish"])
+    assert events.index(["plugin", "publish"]) < events.index(["native", "check"])
+    assert events.count(["native", "check"]) == 1
+    assert events.count(["native", "source-imported"]) == 1
+    gateway_start = ["hermes", "gateway", "start"]
+    daemon_start = ["systemctl", "--user", "restart", "hfp-mcp.service"]
+    if check_fails:
+        assert result.returncode == 42, result.stderr
+        assert gateway_start not in events and daemon_start not in events
+        assert ["systemctl", "--user", "stop", "hfp-mcp.service"] in events
+        assert (["systemctl", "--user", "stop", "hermes-gateway.service"] in events) is gateway_active
+    else:
+        assert result.returncode == 0, result.stderr
+        assert events.index(["native", "source-imported"]) < events.index(daemon_start)
+        assert (gateway_start in events) is gateway_active
+        if gateway_active:
+            assert events.index(["native", "source-imported"]) < events.index(gateway_start)
