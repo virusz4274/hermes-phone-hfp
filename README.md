@@ -22,7 +22,7 @@ From a checkout of the newest version, run initial setup as your normal user:
 python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
 ```
 
-For an existing rc2 installation, bootstrap the new command with
+For an existing wheel-layout installation without the global command, bootstrap it with
 `python3 setup/cli.py update`. Installation/update creates
 `~/.local/bin/hfp-mcp`; add `~/.local/bin` to `PATH` if your shell does not already
 include it. Afterwards commands work from any directory without activating a
@@ -32,6 +32,7 @@ after a fresh installation.
 
 | Command | Purpose |
 | --- | --- |
+| `hfp-mcp --version` | Show the selected installation's recorded commit |
 | `hfp-mcp status` | Readable installation, mode, audio, phone and work observations, with next actions; `--json` for automation |
 | `hfp-mcp doctor` | Detailed prerequisite checks; supports `--offline`, `--json` and `--hermes-home` |
 | `hfp-mcp enroll` | Open phone enrollment, then save the selected phone |
@@ -42,6 +43,11 @@ after a fresh installation.
 | `hfp-mcp reset --check` / `--apply` | Preview/apply destructive cleanup for a fresh installation |
 | `hfp-mcp uninstall --check` / `--apply` | Remove integration and owned host overrides; retain saved configuration/history |
 | `hfp-mcp uninstall --apply --purge` | Also delete saved HFP credentials, configuration and history |
+
+Updates follow the tracked source branch. Package metadata is generated
+automatically; there are no manual RC bumps or required release tags. Version
+and status output identify installed code even after the checkout moves forward.
+See [source and installation identity](docs/maintenance.md#branches-and-package-versions).
 
 Disable, enable, restart, install and update also support `--check`. Reset and
 uninstall preview by default; deletion requires `--apply`. Missed times are never

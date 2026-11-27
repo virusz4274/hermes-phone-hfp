@@ -23,7 +23,44 @@ if str(REPO) not in sys.path:
 
 def parser():
     grammar = runpy.run_path(str(REPO / "src/hfp_mcp/cli_parser.py"))
-    return grammar["build_parser"](managed=True)
+    return grammar["build_parser"](managed=True, version_provider=lambda: version_text(REPO))
+
+
+def _identity_helpers():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/hfp_mcp/build_identity.py"))
+
+
+def recorded_identity(record):
+    """Read only recorded identity, including records made before frozen metadata."""
+    normalize = _identity_helpers()["normalize_identity"]
+    identity = record.get("build_identity")
+    if identity is None:
+        return normalize({"version": record.get("package_version"), "commit": record.get("git_commit"),
+                          "dirty": record.get("git_dirty"), "source": "installed"})
+    if not isinstance(identity, dict) or type(identity.get("format")) is not int or identity["format"] != 1:
+        return normalize(None)
+    # A present frozen identity is authoritative, including explicit unknowns.
+    # Mixing in legacy fields could give a Gitless or corrupt record a false SHA.
+    return normalize(identity)
+
+
+def version_text(repo):
+    """Report the selected installation without running its Python or loading config."""
+    from setup import runtime
+    repo = Path(repo)
+    helpers = _identity_helpers()
+    alias = repo / ".venv"
+    if alias.exists() or alias.is_symlink():
+        try:
+            _, record = runtime.read_installation(repo)
+            identity = recorded_identity(record)
+        except (OSError, ValueError):
+            identity = helpers["normalize_identity"]({})
+        origin = "installed"
+    else:
+        identity = helpers["source_identity"](repo)
+        origin = "source checkout"
+    return "hfp-mcp " + helpers["display_identity"](identity) + " [" + origin + "]"
 
 
 def management_location(repo):

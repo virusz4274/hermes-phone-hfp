@@ -152,6 +152,7 @@ def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None):
                 runtime.run([
                     info["base_python"], "-B", repo / "setup/install_hermes.py",
                     "--home", record["hermes_home"], "--hermes", record["hermes_launcher"],
+                    "--daemon-record", candidate / runtime.RECORD,
                 ], env=hermes_env(record), timeout=1800)
                 # New source can add portable dependencies. PM must publish
                 # those before source compatibility checks import the package.

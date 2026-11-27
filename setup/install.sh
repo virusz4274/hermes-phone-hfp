@@ -201,7 +201,8 @@ if [ -n "$PLUGIN_HOME" ]; then
     fi
     SERVICE_CUTOVER=true
     "${USER_RUN[@]}" python3 "$SCRIPT_DIR/lifecycle.py" --restore-retained-env "$PLUGIN_HOME"
-    "${USER_RUN[@]}" python3 "$SCRIPT_DIR/install_hermes.py" --home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER"
+    "${USER_RUN[@]}" python3 "$SCRIPT_DIR/install_hermes.py" --home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER" \
+        --daemon-record "$REPO_DIR/.venv/hfp-install.json"
     # A clean Hermes home has no portable HFP dependencies until PM publishes
     # the plugin. Check compatibility only after its managed graph is ready.
     "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" python3 "$REPO_DIR/scripts/check_hermes.py" --hermes "$HERMES_LAUNCHER"

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from email.parser import Parser
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import zipfile
 
 
 MIN_PYTHON = (3, 11)
@@ -153,14 +156,49 @@ def update_lock(repo, *, inherited_fd=None):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def source_revision(repo):
-    if not shutil.which("git"):
-        return None, None
-    result = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if result.returncode:
-        return None, None
-    dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
-    return result.stdout.strip(), bool(dirty.stdout.strip())
+@lru_cache(maxsize=1)
+def identity_helpers():
+    """Load the dependency-free source helper without importing the daemon."""
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/hfp_mcp/build_identity.py"))
+
+
+def wheel_identity(wheel):
+    """Read the code identity frozen into the installed bytes, never live Git."""
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            names = archive.namelist()
+            stamp = "hfp_mcp/_build_identity.json"
+            metadata = [name for name in names if name.startswith("hfp_mcp-")
+                        and name.endswith(".dist-info/METADATA")]
+            if names.count(stamp) != 1 or len(metadata) != 1:
+                raise ValueError("Application wheel has missing or ambiguous identity metadata")
+            saved = json.loads(archive.read(stamp))
+            headers = Parser().parsestr(archive.read(metadata[0]).decode())
+            versions = headers.get_all("Version", [])
+        if (not isinstance(saved, dict) or type(saved.get("format")) is not int or saved["format"] != 1
+                or len(versions) != 1 or headers.get_all("Name", []) != ["hfp-mcp"]
+                or saved.get("version") != versions[0]):
+            raise ValueError("Application wheel identity does not match its package version")
+        identity = identity_helpers()["normalize_identity"](saved)
+        if (not identity.get("version") or not identity.get("content_digest")
+                or any(identity.get(key) != saved.get(key) for key in (
+                    "version", "commit", "dirty", "content_digest"))):
+            raise ValueError("Application wheel identity is invalid")
+        return identity
+    except (OSError, KeyError, UnicodeError, zipfile.BadZipFile, json.JSONDecodeError):
+        raise ValueError("Application wheel identity is unavailable; rebuild from the complete source checkout") from None
+
+
+def environment_record(info, extras, home, launcher, wheel):
+    identity = wheel_identity(wheel)
+    return {
+        "format": 1, **info, "extras": extras,
+        "hermes_home": home, "hermes_launcher": launcher,
+        "package_version": identity["version"], "build_identity": identity,
+        "git_commit": identity.get("commit"), "git_dirty": identity.get("dirty"),
+        "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+    }
 
 
 def build_environment(repo, info, extras, home=None, launcher=None):
@@ -184,13 +222,7 @@ def build_environment(repo, info, extras, home=None, launcher=None):
         run([python, "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input", requirement])
         check_dependencies(python, extras)
         smoke_environment(python, gemini="gemini-live" in extras)
-        revision, dirty = source_revision(repo)
-        record = {
-            "format": 1, **info, "extras": extras,
-            "hermes_home": home, "hermes_launcher": launcher,
-            "git_commit": revision, "git_dirty": dirty,
-            "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
-        }
+        record = environment_record(info, extras, home, launcher, wheel)
         from setup.management import state_path
         record["management_file"] = str(state_path())
         path = candidate / RECORD

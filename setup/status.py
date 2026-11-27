@@ -165,7 +165,7 @@ def collect_status(repo, *, budget=5.0):
     repo = Path(repo)
     deadline = time.monotonic() + min(5.0, max(0.0, budget))
     report = {"schema_version": 1,
-              "installation": {"state": "unknown"},
+              "installation": {"state": "unknown", "commit": None, "dirty": None},
               "mode": {"state": "unknown", "admissions_closed": None},
               "service": {"state": "unknown", "enabled": None},
               "audio": {"state": "unknown"},
@@ -184,18 +184,24 @@ def collect_status(repo, *, budget=5.0):
     python = None
     alias = repo / ".venv"
     if not alias.exists() and not alias.is_symlink():
-        report["installation"] = {"state": "not-installed"}
+        report["installation"]["state"] = "not-installed"
         if state is None and "management_state_unavailable" not in problems:
             report["mode"] = {"state": "not-installed", "admissions_closed": True}
     else:
         try:
             environment, record = runtime.read_installation(repo)
-            python = environment / "bin/python"
-            if not python.is_file():
+            from setup.cli import recorded_identity
+            identity = recorded_identity(record)
+            report["installation"].update(state="installed", python=record["python_version"],
+                                          commit=identity["commit"], dirty=identity["dirty"])
+            if identity["version"] is not None:
+                report["installation"]["version"] = identity["version"]
+            selected_python = environment / "bin/python"
+            if not selected_python.is_file():
                 raise ValueError("daemon interpreter missing")
-            report["installation"] = {"state": "installed", "python": record["python_version"]}
+            python = selected_python
         except (OSError, ValueError):
-            report["installation"] = {"state": "broken"}
+            report["installation"]["state"] = "broken"
             problems.append("daemon_environment_unavailable")
     try:
         audio = _inspect_audio()
@@ -217,8 +223,11 @@ def collect_status(repo, *, budget=5.0):
             if key in observations:
                 report[key] = observations[key]
         package = observations.get("package", {})
-        if isinstance(package.get("version"), str):
-            report["installation"]["version"] = package["version"]
+        if "version" not in report["installation"] and isinstance(package.get("version"), str):
+            from setup.cli import recorded_identity
+            observed = recorded_identity({"package_version": package["version"]})
+            if observed["version"] is not None:
+                report["installation"]["version"] = observed["version"]
         if expired:
             report["deadline_reached"] = True
         if report["configuration"]["state"] == "unknown":
@@ -266,8 +275,15 @@ def render_status(report, *, json_output=False):
                        ("audio", "HFP audio ownership"), ("daemon", "Daemon liveness"), ("phone", "Phone connection")):
         value = report[key]
         text = value["state"]
-        if key == "installation" and value.get("version"):
+        if key == "installation" and value.get("version") and not value.get("commit"):
             text += " (" + value["version"] + ")"
+        if key == "installation":
+            if value.get("commit"):
+                text += " [installed commit " + value["commit"][:12]
+                text += ", dirty" if value.get("dirty") is True else ", dirty state unknown" if value.get("dirty") is None else ""
+                text += "]"
+            elif value["state"] in {"installed", "broken"}:
+                text += " [installed commit unknown]"
         print(f"{title}: {text}")
     print("Provider access: unverified (status does not make model requests)")
     for action in report["next_actions"]:

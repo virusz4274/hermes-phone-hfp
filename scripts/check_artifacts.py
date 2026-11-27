@@ -59,6 +59,8 @@ def check(path):
             "hfp_mcp/cli_parser.py",
             "hfp_mcp/management_gate.py",
             "hfp_mcp/lifecycle_guard.py",
+            "hfp_mcp/build_identity.py",
+            "hfp_mcp/_build_identity.json",
             "hfp_mcp/http_routes.py",
             "hfp_mcp/audio/gemini_playback.py",
             "hfp_mcp/audio/opening.py",
@@ -81,6 +83,9 @@ def check(path):
             "SECURITY.md",
             "CHANGELOG.md",
             "pyproject.toml",
+            "hatch_hooks.py",
+            "src/hfp_mcp/build_identity.py",
+            "src/hfp_mcp/_build_identity.json",
             "hermes_phone_plugin/plugin.yaml",
             "hermes_phone_plugin/__init__.py",
             "setup/install.sh",
@@ -128,7 +133,7 @@ def main():
         files += [
             p
             for p in args.source.iterdir()
-            if p.is_file() and p.suffix in {".md", ".toml"}
+            if p.is_file() and p.suffix in {".md", ".toml", ".py"}
         ]
         errors += inspect_files(
             (str(p.relative_to(args.source)), p.read_bytes()) for p in files

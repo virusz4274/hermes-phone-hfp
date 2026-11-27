@@ -62,7 +62,10 @@ from hfp_mcp.audio.opening import outgoing_opening
 assert outgoing_opening().text == 'Hello, this is Hermes, an AI assistant.'
 assert outgoing_opening().pcm
 from importlib.metadata import version
-assert version('hfp-mcp') == '0.1.1rc3'
+from hfp_mcp.build_identity import installed_identity
+identity = installed_identity()
+assert identity['version'] == version('hfp-mcp')
+assert identity['content_digest'] and identity['source'] == 'installed'
 for module in ('dbus', 'gi', 'mcp'):
     assert importlib.util.find_spec(module) is None, module
 """,

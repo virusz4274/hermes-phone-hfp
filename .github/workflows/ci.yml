@@ -56,7 +56,7 @@ jobs:
           source = Path.cwd()
           root = Path(tempfile.mkdtemp(prefix='hfp-native-'))
           try:
-              for name in ('pyproject.toml', 'README.md', 'LICENSE'):
+              for name in ('pyproject.toml', 'README.md', 'LICENSE', 'hatch_hooks.py'):
                   shutil.copy2(source / name, root / name)
               shutil.copytree(source / 'src', root / 'src', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
               info = runtime.probe_python('/usr/bin/python3', native=True)

@@ -150,10 +150,24 @@ not a separate user-facing release channel. `hfp-mcp update` follows the current
 branch's configured upstream, including development checkouts. Pulling alone does
 not alter wheel-installed components.
 
-There is no release ceremony or tag for each maintenance change. The package
-version remains build metadata; it does not identify every change installed from
-the moving `main` branch. Record the commit SHA when tracking a specific
-installation or reporting a problem. Upgrade the daemon and Hermes plugin together.
+There are no manual RC bumps or required release tags. The existing install/update
+process generates a valid Python package version from the commit timestamp and
+hash. Dirty source also includes a content digest. An unstamped source copy with
+no Git history uses a content identity and reports the commit as unknown.
+
+`hfp-mcp --version` and status report the selected installation's recorded commit,
+including when daemon Python is unavailable. Pulling new source does not change
+that identity. New packages carry frozen metadata so Gitless installed packages
+can report their identity without consulting a checkout. Older installation
+records still supply their recorded commit; missing identity stays unknown.
+Package versions remain available in JSON/metadata for tools. API, configuration
+and database schema versions retain their compatibility role.
+
+The installation record takes identity from the built wheel. Combined installers
+and updates require portable plugin staging to match it, and refuse source changes
+during preparation. Keep the daemon and Hermes plugin together. No tag creation,
+release publication or artifact-generation workflow is added by this policy.
+
 Public note replacements require `expected_revision` from the preceding read;
 stale revisions cause a conflict and omitted revisions fail validation. Existing
 notes and transcripts are preserved by the automatic database additions.

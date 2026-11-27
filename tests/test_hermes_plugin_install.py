@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -33,7 +34,8 @@ def source(tmp_path):
     (package / "__init__.py").write_text("# bundled package\n")
     (package / "hermes_bridge.py").write_text("def register(ctx): pass\n")
     (package / "phone_workflow_runner.py").write_text("def main(*args): pass\n")
-    source = tmp_path / "source"
+    shutil.copy2(root / "src/hfp_mcp/build_identity.py", package / "build_identity.py")
+    source = tmp_path / "hermes_phone_plugin"
     source.mkdir()
     (source / "plugin.yaml").write_text("name: hfp-phone")
     (source / "__init__.py").write_text("# current plugin")
@@ -254,3 +256,80 @@ def test_path_setup_respects_custom_yaml_and_rejects_conflicting_paths(tmp_path)
     )
     assert f'HFP_MCP_CONFIG="{custom}"' in (home / ".env").read_text()
     assert custom.read_bytes() == original
+
+
+def test_portable_snapshot_freezes_matching_versions_without_building(tmp_path, source):
+    staged = tmp_path / "portable"
+    expected = installer.validate_source(source.parent, None)
+    returned = installer.stage_plugin(source, staged, expected_identity=expected)
+    project = tomllib.loads((staged / "pyproject.toml").read_text())
+    frozen = json.loads((staged / "src/hfp_mcp/_build_identity.json").read_text())
+    manifest = yaml.safe_load((staged / "plugin.yaml").read_text())
+    assert returned == expected
+    assert project["project"]["version"] == manifest["version"] == frozen["version"] == expected["version"]
+    assert "dynamic" not in project["project"]
+    assert "hooks" not in project["tool"]["hatch"]["build"]
+    assert project["tool"]["hatch"]["build"]["ignore-vcs"] is True
+    assert project["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"] == {
+        "src/hfp_mcp/_build_identity.json": "hfp_mcp/_build_identity.json"}
+    archived = installer.validate_source(staged, None)
+    assert archived["version"] == expected["version"] and archived["source"] == "archive"
+    assert archived["commit"] == expected["commit"]
+    (staged / "src/hfp_mcp/hermes_bridge.py").write_text("# changed after freezing\n")
+    assert installer.validate_source(staged, None)["version"] != expected["version"]
+
+
+def test_daemon_record_mismatch_refuses_before_backup_or_publication(tmp_path, source):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    expected = installer.validate_source(source.parent, None)
+    record = tmp_path / "daemon-record.json"
+    record.write_text(json.dumps({"build_identity": {**expected, "version": "0.1.2.dev999+different"}}))
+    with pytest.raises(ValueError, match="differs from the prepared daemon"):
+        installer.install_plugin(home, source, daemon_record=record)
+    assert (home / "config.yaml").read_text() == "model: preserve\n"
+    assert not (home / "hfp-phone-backups").exists()
+    assert not (home / "plugins").exists()
+
+
+def test_source_edit_after_staging_refuses_publication(tmp_path, source, monkeypatch):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    original = installer.stage_plugin
+    def mutate(*args, **kwargs):
+        result = original(*args, **kwargs)
+        (source.parent / "src/hfp_mcp/hermes_bridge.py").write_text("# edited during cutover\n")
+        return result
+    monkeypatch.setattr(installer, "stage_plugin", mutate)
+    monkeypatch.setattr(installer, "publish_plugin", lambda *args: pytest.fail("mixed source must never publish"))
+    with pytest.raises(ValueError, match="differs from the prepared daemon"):
+        installer.install_plugin(home, source)
+    assert (home / "config.yaml").read_text() == "model: preserve\n"
+    assert not (home / "plugins").exists()
+
+
+def test_daemon_record_format_requires_integer_not_boolean(tmp_path, source):
+    expected = installer.validate_source(source.parent, None)
+    record = tmp_path / "invalid-record.json"
+    record.write_text(json.dumps({"build_identity": {**expected, "format": True}}))
+    with pytest.raises(ValueError, match="identity is missing or invalid"):
+        installer.daemon_identity(source.parent, record)
+
+
+def test_daemon_record_argument_survives_managed_bootstrap(tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: existing\n")
+    record = tmp_path / "daemon identity.json"
+    record.write_text("{}\n")
+    monkeypatch.setattr(sys, "argv", ["install_hermes.py", "--home", str(home), "--daemon-record", str(record)])
+    calls = []
+    def command(launcher, script, arguments, *, env):
+        calls.append(arguments)
+        return ["/managed/python", "-I", "-c", "pass"]
+    monkeypatch.setattr(installer, "managed_script_command", command)
+    monkeypatch.setattr(installer.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    installer.main()
+    assert calls == [["--managed-child", "--home", str(home), "--daemon-record", str(record)]]

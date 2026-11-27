@@ -4,6 +4,8 @@
 import argparse
 import json
 import os
+import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -136,33 +138,84 @@ def configure_phone(home: Path, example: Path, *, phone_config=None, service_env
     return selected
 
 
-def stage_plugin(source: Path, destination: Path):
-    """Make a buildable plugin whose supporting package travels with PM snapshots."""
+def identity_tools(root):
+    return runpy.run_path(str(Path(root) / "src/hfp_mcp/build_identity.py"))
+
+
+def validate_source(root, expected):
+    tools = identity_tools(root)
+    observed = tools["source_identity"](root)
+    if expected is not None and any(observed.get(key) != expected.get(key)
+                                    for key in ("version", "commit", "dirty", "content_digest")):
+        raise ValueError("Phone plugin source differs from the prepared daemon; retry from one stable checkout")
+    return observed
+
+
+def daemon_identity(root, record):
+    try:
+        value = json.loads(Path(record).read_text())
+    except (OSError, ValueError, UnicodeError):
+        raise ValueError("Prepared daemon identity record could not be read") from None
+    raw = value.get("build_identity") if isinstance(value, dict) else None
+    tools = identity_tools(root)
+    normalized = tools["normalize_identity"](raw)
+    if (not isinstance(raw, dict) or type(raw.get("format")) is not int or raw["format"] != 1 or not normalized["version"]
+            or not normalized["content_digest"]
+            or any(raw.get(key) != normalized[key] for key in ("version", "commit", "dirty", "content_digest"))):
+        raise ValueError("Prepared daemon identity is missing or invalid; prepare a current daemon environment")
+    return normalized
+
+
+def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
+    """Make a frozen portable snapshot for a future PM publication."""
     root = source.resolve().parent
+    tools = identity_tools(root)
+    identity = validate_source(root, expected_identity)
     metadata = tomllib.loads((root / "pyproject.toml").read_text())
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copytree(
-        root / "src/hfp_mcp", destination / "src/hfp_mcp",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-    )
+    build = metadata["tool"]["hatch"]["build"]
+    exclusions = build.get("exclude", [])
+    def ignored(directory, names):
+        relative = Path(directory).relative_to(root)
+        return {name for name in names if (relative / name).as_posix() == "src/hfp_mcp/" + tools["STAMP_NAME"]
+                or tools["_excluded"](relative / name, exclusions)}
+    shutil.copytree(source, destination, ignore=ignored)
+    shutil.copytree(root / "src/hfp_mcp", destination / "src/hfp_mcp", ignore=ignored)
     project = metadata["project"]
-    # Only the portable package belongs in Hermes; extras and daemon CLI entry
-    # points remain in the Bluetooth service's own environment.
-    sections = {"build-system": metadata["build-system"], "project": {
-        key: project[key] for key in (
-            "name", "version", "description", "readme", "license", "license-files",
-            "requires-python", "dependencies",
-        )
-    }, "tool.hatch.build.targets.wheel": metadata["tool"]["hatch"]["build"]["targets"]["wheel"]}
+    # PM receives a static portable version and bundled frozen identity. It does
+    # not need this checkout, Git, daemon extras or our custom metadata hooks.
+    portable = {key: project[key] for key in (
+        "name", "description", "readme", "license", "license-files", "requires-python", "dependencies",
+    )}
+    portable["version"] = identity["version"]
+    sections = {
+        "build-system": metadata["build-system"], "project": portable,
+        "tool.hatch.build": {key: build[key] for key in ("ignore-vcs", "exclude") if key in build},
+        "tool.hatch.build.targets.wheel": build["targets"]["wheel"],
+        "tool.hatch.build.targets.wheel.force-include": {
+            "src/hfp_mcp/" + tools["STAMP_NAME"]: "hfp_mcp/" + tools["STAMP_NAME"],
+        },
+    }
     text = "\n\n".join(
-        f"[{name}]\n" + "\n".join(f"{key} = {json.dumps(value)}" for key, value in values.items())
+        f"[{name}]\n" + "\n".join(f"{json.dumps(key)} = {json.dumps(value)}" for key, value in values.items())
         for name, values in sections.items()
     )
     (destination / "pyproject.toml").write_text(text + "\n")
     for name in ("README.md", "LICENSE"):
         shutil.copy2(root / name, destination / name)
-    if not (destination / "plugin.yaml").is_file() or not (destination / "__init__.py").is_file():
+    manifest = destination / "plugin.yaml"
+    if not manifest.is_file() or not (destination / "__init__.py").is_file():
         raise ValueError("Incomplete phone plugin source")
+    content = manifest.read_text()
+    assignment = "version: " + json.dumps(identity["version"])
+    if re.search(r"^version:.*$", content, flags=re.MULTILINE):
+        content = re.sub(r"^version:.*$", assignment, content, flags=re.MULTILINE)
+    else:
+        content = content.rstrip() + "\n" + assignment + "\n"
+    manifest.write_text(content)
+    frozen = tools["freeze_identity"](destination, identity, retarget=True)
+    (destination / "src/hfp_mcp" / tools["STAMP_NAME"]).write_text(json.dumps(frozen, sort_keys=True) + "\n")
+    validate_source(root, identity)
+    return identity
 
 
 def publish_plugin(home: Path, staged: Path):
@@ -194,7 +247,7 @@ def select_plugin(home: Path, plugins: dict):
     }))
 
 
-def install_plugin(home: Path, source: Path):
+def install_plugin(home: Path, source: Path, *, daemon_record=None):
     import yaml
 
     home = home.expanduser().resolve()
@@ -225,6 +278,9 @@ def install_plugin(home: Path, source: Path):
         plugins["disabled"] = [
             name for name in disabled if name not in {"hfp-phone", "hfp-call-awareness"}
         ]
+    root = source.resolve().parent
+    expected = daemon_identity(root, daemon_record) if daemon_record is not None else None
+    observed = validate_source(root, expected)
     destination = home / "plugins" / "hfp-phone"
     backup_root = home / "hfp-phone-backups" / str(time.time_ns())
     backup_root.mkdir(mode=0o700, parents=True)
@@ -240,7 +296,8 @@ def install_plugin(home: Path, source: Path):
             shutil.copytree(old, backup_root / old.name)
     with tempfile.TemporaryDirectory(prefix=".hfp-install-", dir=home) as staging:
         staged = Path(staging) / "hfp-phone"
-        stage_plugin(source, staged)
+        stage_plugin(source, staged, expected_identity=observed)
+        validate_source(root, observed)
         publish_plugin(home, staged)
         select_plugin(home, plugins)
         # Selection writes enabled/disabled lists transactionally. Read its
@@ -275,6 +332,7 @@ def main():
     )
     parser.add_argument("--python", help=argparse.SUPPRESS)
     parser.add_argument("--managed-child", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--daemon-record", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--phone-config",
         type=Path,
@@ -290,6 +348,8 @@ def main():
     if not args.managed_child:
         launcher = str(Path(args.hermes).expanduser()) if "/" in args.hermes else args.hermes
         arguments = ["--managed-child", "--home", str(home)]
+        if args.daemon_record:
+            arguments.extend(["--daemon-record", str(args.daemon_record.expanduser().resolve())])
         if args.phone_config:
             arguments.extend(["--phone-config", str(args.phone_config.expanduser().resolve())])
         env = {**os.environ, "HERMES_HOME": str(home)}
@@ -304,7 +364,7 @@ def main():
         from pm.plugin_inputs import Selection, StagedUpdate
     except ImportError as exc:
         parser.error(f"Managed Hermes with plugin publication support is required: {exc}")
-    print(install_plugin(home, root / "hermes_phone_plugin"))
+    print(install_plugin(home, root / "hermes_phone_plugin", daemon_record=args.daemon_record))
     print("Phone routing config:", configure_phone(
         home, root / "setup/phone.example.yaml", phone_config=args.phone_config,
     ))

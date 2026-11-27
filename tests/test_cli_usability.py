@@ -9,10 +9,10 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from hfp_mcp import diagnostics, phone_cli
+from hfp_mcp import cli_parser, diagnostics, phone_cli
 from hfp_mcp.cli_parser import build_parser
 from hfp_mcp.settings import RuntimeConfig
-from setup import status
+from setup import cli, status
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +50,43 @@ parser.parse_args(sys.argv[2:])
     assert not list(home.iterdir())
 
 
+def test_host_launcher_version_is_standalone_and_reads_only_selected_record(tmp_path):
+    repo = tmp_path / "source checkout"
+    home = tmp_path / "user"
+    home.mkdir()
+    for name in ("setup/__init__.py", "setup/cli.py", "setup/runtime.py",
+                 "src/hfp_mcp/cli_parser.py", "src/hfp_mcp/build_identity.py"):
+        destination = repo / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((ROOT / name).read_bytes())
+    environment = repo / ".venv-selected"
+    environment.mkdir()
+    record = {"format": 1, "base_python": "/missing/python", "python_version": "3.13.5", "extras": ["daemon"],
+              "wheel_sha256": "a" * 64, "hermes_home": None, "hermes_launcher": None,
+              "package_version": "0.1.1rc3", "git_commit": "e" * 40, "git_dirty": False}
+    (environment / "hfp-install.json").write_text(json.dumps(record))
+    (repo / ".venv").symlink_to(environment.name)
+    source = """
+import importlib.abc, runpy, subprocess, sys
+class NoApplication(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if (fullname.split('.')[0] in {'hfp_mcp', 'yaml', 'starlette', 'httpx', 'dbus', 'gi', 'google'}
+                or fullname in {'setup.management', 'setup.lifecycle', 'setup.host_lifecycle'}):
+            raise AssertionError('application/state import during version: ' + fullname)
+sys.meta_path.insert(0, NoApplication())
+def unavailable(*args, **kwargs):
+    raise AssertionError('version started a process')
+subprocess.run = unavailable
+sys.argv = [sys.argv[1], '--version']
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", source, str(repo / "setup/cli.py")],
+                            cwd=tmp_path, env={"HOME": str(home)}, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "hfp-mcp commit " + "e" * 12 + " [installed]\n"
+    assert not list(home.iterdir()) and not (environment / "bin").exists()
+
+
 def test_portable_cli_does_not_advertise_host_management(capsys):
     with pytest.raises(SystemExit) as stopped:
         build_parser().parse_args(["--help"])
@@ -60,6 +97,28 @@ def test_portable_cli_does_not_advertise_host_management(capsys):
     with pytest.raises(SystemExit) as rejected:
         build_parser().parse_args(["enable"])
     assert rejected.value.code == 2
+
+
+def test_version_provider_is_lazy_and_help_does_not_inspect_identity(capsys):
+    parser = build_parser(version_provider=lambda: pytest.fail("help inspected installed/source identity"))
+    with pytest.raises(SystemExit) as stopped:
+        parser.parse_args(["--help"])
+    assert stopped.value.code == 0
+    assert "--version" in capsys.readouterr().out
+
+
+def test_portable_version_uses_frozen_installed_identity_without_source_head(monkeypatch, capsys):
+    helpers = cli_parser._identity_helpers()
+    frozen = {"version": "0.1.1rc3", "commit": "a" * 40, "dirty": False}
+    monkeypatch.setattr(cli_parser, "_identity_helpers", lambda: {**helpers,
+        "installed_identity": lambda: frozen,
+        "source_identity": lambda *a: pytest.fail("portable version consulted source HEAD")})
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: pytest.fail("version loaded private configuration"))
+    with pytest.raises(SystemExit) as stopped:
+        build_parser().parse_args(["--version"])
+    output = capsys.readouterr().out
+    assert stopped.value.code == 0
+    assert output == "hfp-mcp commit " + "a" * 12 + " [installed package]\n"
 
 
 def test_destructive_modes_are_explicit_and_mutually_exclusive():
@@ -223,7 +282,8 @@ def test_unconfigured_status_is_observed_and_has_concrete_next_actions(status_in
     repo, _, _, _ = status_installation
     report, code = status.collect_status(repo)
     assert code == 0
-    assert report["installation"] == {"state": "installed", "python": "3.13.5", "version": "test-version"}
+    assert report["installation"] == {"state": "installed", "python": "3.13.5", "version": "test-version",
+                                      "commit": None, "dirty": None}
     assert report["phone"] == {"state": "disconnected", "call": "idle"}
     assert any("hfp-mcp enroll" in action for action in report["next_actions"])
     assert any("Gemini key" in action for action in report["next_actions"])
@@ -284,6 +344,130 @@ def test_broken_environment_and_corrupt_management_state_remain_unknown(status_i
     assert code == 1
     assert report["mode"]["state"] == "unknown" and report["installation"]["state"] == "broken"
     assert "SECRET" not in json.dumps(report)
+
+
+def save_install_identity(environment, **fields):
+    path = environment / "hfp-install.json"
+    record = json.loads(path.read_text())
+    record.update(fields)
+    path.write_text(json.dumps(record))
+
+
+def test_host_version_prefers_selected_record_even_with_broken_python(status_installation, monkeypatch, capsys):
+    repo, environment, _, _ = status_installation
+    grammar = repo / "src/hfp_mcp/cli_parser.py"
+    grammar.parent.mkdir(parents=True)
+    grammar.write_bytes((ROOT / "src/hfp_mcp/cli_parser.py").read_bytes())
+    save_install_identity(environment, package_version="0.1.1rc3", build_identity={
+        "format": 1, "version": "0.1.1rc3", "commit": "a" * 40, "dirty": True, "source": "installed"})
+    (environment / "bin/python").unlink()
+    (repo / "pyproject.toml").write_text('[project]\nversion="9.9.9"\n')
+    helpers = cli._identity_helpers()
+    monkeypatch.setattr(cli, "_identity_helpers", lambda: {**helpers,
+        "source_identity": lambda *a: pytest.fail("installed version inspected current checkout")})
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(cli, "management_location", lambda *a: pytest.fail("version loaded management/config"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("version executed broken environment/git"))
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--version"])
+    assert stopped.value.code == 0
+    output = capsys.readouterr().out
+    assert output == "hfp-mcp commit " + "a" * 12 + " dirty [installed]\n"
+    assert "9.9.9" not in output
+
+
+def test_host_legacy_record_uses_recorded_commit_without_current_checkout(status_installation, monkeypatch):
+    repo, environment, _, _ = status_installation
+    save_install_identity(environment, git_commit="b" * 40, git_dirty=False)
+    helpers = cli._identity_helpers()
+    monkeypatch.setattr(cli, "_identity_helpers", lambda: {**helpers,
+        "source_identity": lambda *a: pytest.fail("legacy installed record consulted source HEAD")})
+    text = cli.version_text(repo)
+    assert "b" * 7 in text and "[installed]" in text
+
+
+@pytest.mark.parametrize("nested", [
+    {"format": 1, "version": "0.1.2.dev0", "commit": None, "dirty": None, "source": "unknown"},
+    {"format": 2, "version": "9.9.9", "commit": "a" * 40, "dirty": False},
+    {"commit": "a" * 40, "dirty": False},
+    "malformed",
+])
+def test_nested_identity_never_borrows_legacy_commit(status_installation, nested):
+    repo, environment, _, _ = status_installation
+    save_install_identity(environment, package_version="9.9.9", git_commit="f" * 40, git_dirty=False,
+                          build_identity=nested)
+    text = cli.version_text(repo)
+    assert "commit unknown" in text and "f" * 12 not in text and "a" * 12 not in text
+    assert "9.9.9" not in text
+    report, code = status.collect_status(repo)
+    assert code == 0
+    assert report["installation"]["commit"] is None and report["installation"]["dirty"] is None
+
+
+@pytest.mark.parametrize("record", [None, "malformed"])
+def test_host_present_environment_never_falls_back_to_source_identity(status_installation, monkeypatch, record):
+    repo, environment, _, _ = status_installation
+    path = environment / "hfp-install.json"
+    if record is None:
+        path.unlink()
+    else:
+        path.write_text(record)
+    helpers = cli._identity_helpers()
+    monkeypatch.setattr(cli, "_identity_helpers", lambda: {**helpers,
+        "source_identity": lambda *a: pytest.fail("broken installation was mislabeled as source")})
+    text = cli.version_text(repo)
+    assert "[installed]" in text and "commit unknown" in text
+
+
+def test_host_uninstalled_source_is_explicit_and_gitless_identity_is_unknown(tmp_path, monkeypatch):
+    helpers = cli._identity_helpers()
+    seen = []
+    def source(repo):
+        seen.append(repo)
+        return {"version": "0.1.2.dev0", "commit": None, "dirty": None}
+    monkeypatch.setattr(cli, "_identity_helpers", lambda: {**helpers, "source_identity": source})
+    text = cli.version_text(tmp_path)
+    assert seen == [tmp_path]
+    assert "0.1.2.dev0" in text and "commit unknown" in text and "[source checkout]" in text
+
+
+def test_status_recorded_identity_wins_over_checkout_and_runtime_package(status_installation, capsys):
+    repo, environment, _, _ = status_installation
+    internal_version = "0.1.2.dev1795744000+g" + "c" * 40 + ".d" + "d" * 64
+    save_install_identity(environment, package_version=internal_version, build_identity={
+        "format": 1, "version": internal_version, "commit": "c" * 40, "dirty": True, "source": "installed"})
+    report, code = status.collect_status(repo)
+    assert code == 0
+    assert report["installation"]["version"] == internal_version
+    assert report["installation"]["commit"] == "c" * 40 and report["installation"]["dirty"] is True
+    status.render_status(report)
+    output = capsys.readouterr().out
+    assert "installed commit " + "c" * 12 in output and "dirty" in output
+    assert internal_version not in output
+    status.render_status(report, json_output=True)
+    assert json.loads(capsys.readouterr().out)["installation"]["version"] == internal_version
+
+
+def test_status_retains_recorded_commit_when_interpreter_is_missing(status_installation):
+    repo, environment, _, _ = status_installation
+    save_install_identity(environment, git_commit="d" * 40, git_dirty=False)
+    (environment / "bin/python").unlink()
+    report, code = status.collect_status(repo)
+    assert code == 1 and report["installation"]["state"] == "broken"
+    assert report["installation"]["commit"] == "d" * 40 and report["installation"]["dirty"] is False
+
+
+def test_status_rejects_control_characters_and_unproven_commit_fields(status_installation, capsys):
+    repo, environment, _, observations = status_installation
+    save_install_identity(environment, package_version="SECRET\nversion", git_commit="SECRET\ncommit", git_dirty="yes",
+                          build_identity={"version": "SECRET\nversion", "commit": "HEAD", "dirty": 1})
+    observations["package"]["version"] = "SECRET\nprobe"
+    report, code = status.collect_status(repo)
+    assert code == 0
+    assert report["installation"]["commit"] is None and report["installation"]["dirty"] is None
+    assert "version" not in report["installation"]
+    status.render_status(report)
+    assert "SECRET" not in json.dumps(report) + capsys.readouterr().out
 
 
 def test_slow_work_lookup_does_not_erase_other_observations(status_installation, monkeypatch):

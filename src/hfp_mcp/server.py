@@ -41,7 +41,6 @@ import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -62,6 +61,7 @@ from .bluez.agent import HFPAgent, register_agent, unregister_agent
 from .bluez.manager import BlueZManager
 from .bluez.profile import HFPProfile, register_hfp_profile, unregister_hfp_profile
 from .lifecycle_guard import managed_action
+from .build_identity import installed_identity, package_version
 from .config import (
     AUDIO_CHANNELS,
     AUDIO_SAMPLE_RATE,
@@ -1459,10 +1459,7 @@ mcp = FastMCP("HFP Phone Controller", lifespan=lifespan)
 # ---------------------------------------------------------------------------
 
 def _package_version() -> str:
-    try:
-        return version("hfp-mcp")
-    except PackageNotFoundError:
-        return "0.1.1rc3"
+    return package_version()
 
 
 @mcp.tool()
@@ -1475,6 +1472,7 @@ def get_capabilities() -> dict:
         "ok": True,
         "server": "hermes-phone-hfp",
         "version": _package_version(),
+        "build": installed_identity(),
         "schema_version": "hfp.v1",
         "features": {
             "phone_controller": _phone_controller is not None,

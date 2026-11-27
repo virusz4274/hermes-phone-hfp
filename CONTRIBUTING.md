@@ -40,6 +40,12 @@ Native CI may exercise environment preparation in temporary directories, without
 running privileged host setup or starting services.
 See [validation guidance](docs/validation.md) for automated checks and Hermes integration guidance.
 
+Do not bump a release-candidate number for ordinary changes or create release
+tags. Rolling package versions are derived automatically from the source commit
+and content. Record the installed commit when reporting an issue. Keep API,
+configuration and database schema versions for compatibility; those are separate
+from package identity. Generate distributions only when explicitly requested.
+
 ## Pull requests
 
 Explain the problem, changed behavior, and validation. Note any hardware checks

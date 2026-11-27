@@ -213,3 +213,16 @@ def test_host_preflight_missing_prerequisite_does_not_write(monkeypatch, tmp_pat
     with pytest.raises(ValueError, match="apt-get"):
         module.preflight(tmp_path, "test")
     assert list(tmp_path.iterdir()) == before
+
+
+def test_host_preflight_requires_rolling_metadata_hook_before_changes(monkeypatch, tmp_path):
+    module = host_module()
+    monkeypatch.setattr(module, "probe_python", lambda _: None)
+    monkeypatch.setattr(module.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=1000, pw_dir=str(tmp_path)))
+    monkeypatch.setattr(module.Path, "is_dir", lambda _: True)
+    monkeypatch.setattr(module.shutil, "which", lambda _: "/bin/true")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="hfp-mcp"\ndynamic=["version"]\n')
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    with pytest.raises(ValueError, match="hatch_hooks.py"):
+        module.preflight(tmp_path, "test")
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before

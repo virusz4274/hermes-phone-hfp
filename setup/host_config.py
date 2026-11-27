@@ -59,7 +59,9 @@ def preflight(repo: Path, user: str, python="/usr/bin/python3") -> list[Path]:
         )
     required = (
         "pyproject.toml",
+        "hatch_hooks.py",
         "src/hfp_mcp/server.py",
+        "src/hfp_mcp/build_identity.py",
         "setup/hfp-mcp.service",
         "setup/hfp-mcp.env.example",
         "setup/bluetooth-policy.conf",

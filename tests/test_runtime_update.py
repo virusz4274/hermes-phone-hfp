@@ -110,7 +110,10 @@ def deployment(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(runtime, "smoke_environment", lambda *a, **kw: None)
     monkeypatch.setattr(runtime, "check_dependencies", lambda *a, **kw: None)
-    monkeypatch.setattr(runtime, "source_revision", lambda _: ("new", False))
+    monkeypatch.setattr(runtime, "wheel_identity", lambda _: {
+        "format": 1, "version": "0.1.2.dev1+g" + "b" * 40,
+        "commit": "b" * 40, "dirty": False, "source": "git", "content_digest": "c" * 64,
+    })
     monkeypatch.setattr(runtime, "app_probe", probe)
     monkeypatch.setattr(runtime, "service_state", lambda unit: states[unit])
     monkeypatch.setattr(runtime, "systemctl", service)
@@ -141,7 +144,8 @@ def test_fresh_build_records_wheel_and_activates_without_renaming(deployment):
     assert target == candidate and candidate.exists() and old.exists()
     assert installed["extras"] == ["daemon"]
     assert installed["wheel_sha256"] == hashlib.sha256(b"application wheel").hexdigest()
-    assert installed["git_commit"] == "new"
+    assert installed["git_commit"] == "b" * 40
+    assert installed["package_version"] == installed["build_identity"]["version"]
     assert (candidate / "bin/python").readlink() == before
     assert "--system-site-packages" in commands[0]
     assert not any("-e" in command for command in commands)

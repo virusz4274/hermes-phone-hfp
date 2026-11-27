@@ -220,6 +220,12 @@ the revision originally loaded. Distinguish code changes from documentation-only
 changes, handle wheels without Git, and report unknown identity honestly without
 secrets or new native dependencies in the portable plugin.
 
+Rolling package metadata and CLI installation identity provide groundwork:
+selected-environment records and frozen package metadata identify installed
+bytes without borrowing current checkout HEAD. Separate daemon/plugin startup
+identity, editable/source drift checks and restart-required reporting remain
+under this item; installed metadata alone does not complete it.
+
 ### OPS-03
 
 **Diagnostic report command and redacted export.** Build

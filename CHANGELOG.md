@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Use rolling source updates without manual release-candidate bumps or release
+  tags. Generate Python package metadata automatically from the commit and
+  source content when installation or packaging is explicitly requested.
+- Show the selected installation's recorded commit in CLI version/status output.
+  Freeze package identity for Gitless installations and keep API/schema versions
+  unchanged. Source changes do not claim that installed code has changed.
+
 ## 0.1.1rc3 — unified command and lifecycle management
 
 - Install a standalone `hfp-mcp` launcher that works outside the checkout and

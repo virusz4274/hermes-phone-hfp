@@ -98,6 +98,9 @@ items:
       existing package version, process identity and installation metadata.
     - Keep unknown revision and wheel-without-Git behavior explicit, portable and secret-free; do not report
       current checkout HEAD as loaded code.
+    progress_note: Rolling metadata and CLI selected-installation commit identity are implemented.
+      Distinct daemon/plugin startup identity, editable/source drift detection and restart-required
+      reporting remain; this item is not complete.
     acceptance:
     - id: OPS-02-A1
       scenario: Start fake runtimes, modify runtime source or HEAD, and inspect identity before and after

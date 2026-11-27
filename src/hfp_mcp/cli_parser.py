@@ -6,9 +6,9 @@ or its dependencies. The portable package exposes only its runtime commands.
 from __future__ import annotations
 
 import argparse
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-import tomllib
+import runpy
+import sys
 
 
 RUNTIME_COMMANDS = frozenset({"doctor", "enroll", "wait-live", "route", "caller", "phone", "transcript"})
@@ -20,17 +20,29 @@ class ControlResponseError(RuntimeError):
 
 
 def package_version():
-    """Read metadata only; --version must never load user configuration."""
-    source = Path(__file__).resolve().parents[2] / "pyproject.toml"
-    if source.is_file():
-        try:
-            return tomllib.loads(source.read_text())["project"]["version"]
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-    try:
-        return version("hfp-mcp")
-    except PackageNotFoundError:
-        return "unknown"
+    """Return installed metadata only; never infer an installed version from HEAD."""
+    return _identity_helpers()["package_version"]()
+
+
+def _identity_helpers():
+    # The host launcher source-loads this grammar with application imports
+    # blocked, so identity helpers must remain usable as a stdlib-only file.
+    return runpy.run_path(str(Path(__file__).with_name("build_identity.py")))
+
+
+def runtime_version():
+    identity = _identity_helpers()
+    return "hfp-mcp " + identity["display_identity"](identity["installed_identity"]()) + " [installed package]"
+
+
+class _VersionAction(argparse.Action):
+    def __init__(self, option_strings, dest, *, version_provider, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+        self.version_provider = version_provider
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser._print_message(self.version_provider() + "\n", sys.stdout)
+        parser.exit()
 
 
 def _destructive(parser):
@@ -41,10 +53,11 @@ def _destructive(parser):
     parser.add_argument("--hermes", help="Select the managed Hermes launcher")
 
 
-def build_parser(*, managed=False, prog="hfp-mcp"):
+def build_parser(*, managed=False, prog="hfp-mcp", version_provider=None):
     description = "Manage Hermes Phone and its Bluetooth HFP integration" if managed else "Hermes Phone runtime diagnostics and caller tools"
     parser = argparse.ArgumentParser(prog=prog, description=description)
-    parser.add_argument("--version", action="version", version=f"hfp-mcp {package_version()}")
+    parser.add_argument("--version", action=_VersionAction, version_provider=version_provider or runtime_version,
+                        help="Show package version and recorded commit")
     commands = parser.add_subparsers(dest="command", required=True)
     if managed:
         install = commands.add_parser("install", help="Install the host integration and optional Hermes plugin")
