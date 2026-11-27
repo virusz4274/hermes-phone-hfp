@@ -187,6 +187,31 @@ def test_update_check_never_bootstraps_management(checkout, monkeypatch):
     assert not management.state_path().parent.exists() and not management.launcher_path().exists()
 
 
+def test_update_keep_config_check_reaches_backend_without_state_writes(checkout, monkeypatch):
+    calls = []
+    monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: {"source_sync": "skipped"})
+    monkeypatch.setattr(update, "perform_update", lambda repo, **kw: calls.append(kw))
+    cli.update_command(checkout, SimpleNamespace(check=True, no_pull=True, python=None, keep_config=True),
+                       ["update", "--check", "--no-pull", "--keep-config"])
+    assert calls == [{"python": None, "check": True, "keep_config": True}]
+    assert not management.state_path().parent.exists()
+
+
+def test_update_keep_config_survives_validated_dispatcher_restart(checkout, monkeypatch):
+    with runtime.update_lock(checkout) as lock:
+        descriptor = os.dup(lock.fileno())
+        monkeypatch.setenv(cli.RESUME_ENV, json.dumps({"fd": descriptor, "repo": str(checkout), "source": {}}))
+        monkeypatch.setattr(git_update, "validate_prepared", lambda *a, **kw: None)
+        calls = []
+        def backend(repo, **kw):
+            calls.append(kw)
+            os.close(kw["inherited_lock_fd"])
+        monkeypatch.setattr(update, "perform_update", backend)
+        cli.update_command(checkout, SimpleNamespace(check=False, no_pull=True, python=None, keep_config=True),
+                           ["update", "--no-pull", "--keep-config"])
+        assert calls == [{"python": None, "inherited_lock_fd": descriptor, "keep_config": True}]
+
+
 def test_update_reexec_transfers_only_validated_lock(checkout, monkeypatch):
     class Reexec(BaseException):
         pass

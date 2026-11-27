@@ -78,9 +78,43 @@ def wait_ready(python, record, *, daemon, gateway, timeout=90):
             time.sleep(2)
 
 
-def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None):
+def validate_preservation(record, keep_config):
+    """Validate existing selections before journals, environments or services change."""
+    from setup import management
+    pending = ((management.read_state() or {}).get("operation") or {})
+    if (pending.get("action") == "update" and "keep_config" in pending
+            and pending["keep_config"] != keep_config):
+        raise ValueError("Retry the unfinished update with the same --keep-config choice")
+    if not keep_config:
+        return
+    from setup.install_hermes import validate_preserved_config
+    from setup.reset import env_values
+    selected = str(management.gate._safe(management.state_path()))
+    recorded = record.get("management_file")
+    if recorded is not None and str(management.gate._safe(recorded)) != selected:
+        raise ValueError("Preserved environments must select the recorded management file")
+    service_env = Path.home() / ".config/hfp-mcp.env"
+    home = record.get("hermes_home")
+    homes = [Path(home)] if home is not None else []
+    if home is not None:
+        profiles = management.gate._safe(Path(home) / "profiles")
+        if profiles.exists():
+            for profile in profiles.iterdir():
+                if not profile.name.startswith(".") and ((profile / "hfp-phone").exists()
+                        or (profile / "plugins/hfp-phone").exists() or (profile / "plugins/hfp-call-awareness").exists()):
+                    homes.append(management.gate._safe(profile))
+    for profile in homes or [None]:
+        validate_preserved_config(profile, service_env=service_env)
+    environments = [service_env, *(profile / ".env" for profile in homes)]
+    for path in environments:
+        if env_values(path).get("HFP_MCP_MANAGEMENT_FILE") != selected:
+            raise ValueError("Preserved environments must already select this installation's management file")
+
+
+def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None, keep_config=False):
     if check:
         previous, record, info = preflight(repo, python, check_runtime=True)
+        validate_preservation(record, keep_config)
         # No lock creation, Hermes bootstrap, pip/build calls, or service mutations.
         print(f"Ready to prepare a new {runtime.PYTHON_RANGE} daemon venv with {info['base_python']}")
         print(f"Extras: {', '.join(record['extras'])}; Hermes home: {record['hermes_home'] or 'none'}")
@@ -89,6 +123,7 @@ def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None):
     with runtime.update_lock(repo, inherited_fd=inherited_lock_fd):
         # Re-read under the lock in case another updater changed the selection.
         previous, record, info = preflight(repo, python)
+        validate_preservation(record, keep_config)
         daemon_active = runtime.service_state(runtime.DAEMON_UNIT)
         gateway_active = bool(record["hermes_home"]) and runtime.service_state(runtime.GATEWAY_UNIT)
         management.validate_launcher(repo)
@@ -108,9 +143,11 @@ def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None):
             require_idle(previous / "bin/python", home=record["hermes_home"], check_tasks=gateway_active)
         prepared = management.prepare_installation(repo, record)
         prepared["operation"].setdefault("previous_services", {"daemon": daemon_active, "gateway": gateway_active})
+        prepared["operation"]["keep_config"] = keep_config
         management.write_state(prepared)
         operation_id = prepared["operation"]["id"]
-        management.sync_management_environment(repo)
+        if not keep_config:
+            management.sync_management_environment(repo)
         print("Preparing replacement environment; current services remain selected.", flush=True)
         try:
             candidate = runtime.build_environment(
@@ -153,6 +190,7 @@ def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None):
                     info["base_python"], "-B", repo / "setup/install_hermes.py",
                     "--home", record["hermes_home"], "--hermes", record["hermes_launcher"],
                     "--daemon-record", candidate / runtime.RECORD,
+                    *(["--keep-config"] if keep_config else []),
                 ], env=hermes_env(record), timeout=1800)
                 # New source can add portable dependencies. PM must publish
                 # those before source compatibility checks import the package.

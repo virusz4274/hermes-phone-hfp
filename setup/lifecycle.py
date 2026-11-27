@@ -270,7 +270,7 @@ def _disable_recovery(state, plan):
         jobs.update({job["id"]: job for job in previous.get("jobs", [])})
         prepared.append({**info, "operation_id": operation_id, "jobs": list(jobs.values())})
     state["operation"] = {**old, "id": operation_id, "interrupted_action": old["action"],
-                          "action": "disable", "phase": "closing", "purge": False,
+                          "action": "disable", "phase": "closing", "purge": False, "keep_config": False,
                           "pause_prepared": prepared}
 
 

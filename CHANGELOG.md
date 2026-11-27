@@ -9,6 +9,9 @@
   reusable-session execution still require the deferred exact run identity API.
 - Include foreground native sessions in reset ownership and refuse lifecycle
   changes while their admissions remain active or unresolved.
+- Add `update --keep-config` to replace the matched daemon/plugin pair without
+  rewriting existing environment or routing files. Validate selections before
+  changes and retain the preservation choice across update recovery.
 - Keep the public install command's lock across privileged environment
   preparation without reacquiring a competing lock. Preserve exclusion until
   the last installer process exits, including interrupted parent commands.

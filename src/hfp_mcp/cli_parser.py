@@ -80,6 +80,7 @@ def build_parser(*, managed=False, prog="hfp-mcp", version_provider=None):
         update.add_argument("--check", action="store_true", help="Check the installed layout and prerequisites without changes")
         update.add_argument("--no-pull", action="store_true", help="Install the current checkout without fetching source changes")
         update.add_argument("--python", help="Explicitly choose an existing host daemon interpreter")
+        update.add_argument("--keep-config", action="store_true", help="Require and preserve existing environment and routing files without rewriting them")
         reset = commands.add_parser("reset", help="Discard HFP installation/data to prepare a clean reinstall")
         _destructive(reset)
         reset.add_argument("--keep-config", action="store_true", help="Keep environment, routing and credentials while clearing HFP history and state")

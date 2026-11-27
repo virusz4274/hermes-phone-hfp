@@ -73,6 +73,13 @@ installation with its record intact can be repaired even if daemon Python is
 missing. Foreground/custom gateways must be stopped manually; automatic handling
 uses the standard user services.
 
+For an update that must leave environment and routing files unchanged, use
+`hfp-mcp update --keep-config` (add `--no-pull` to use the current checkout).
+This first requires existing consistent routing selections and management-file
+pins, skips environment synchronization, and preserves those files during plugin
+publication. Preview with `--check`; retry an unfinished update with the same
+`--keep-config` choice.
+
 ### Changing daemon Python
 
 Install a supported interpreter and its matching D-Bus/GLib bindings first, then

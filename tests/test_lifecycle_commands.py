@@ -467,14 +467,16 @@ def test_disabled_restart_is_not_an_implicit_enable(deployment):
 
 
 @pytest.mark.parametrize("interrupted", ["install", "update", "enable", "restart"])
-def test_disable_recovers_failed_candidate_using_original_pause_fingerprints(deployment, monkeypatch, interrupted):
+@pytest.mark.parametrize("keep_config", [False, True])
+def test_disable_recovers_failed_candidate_using_original_pause_fingerprints(deployment, monkeypatch, interrupted, keep_config):
     site = deployment
     state = management.read_state()
     plan = lifecycle.inventory(site.repo, state)
     original = {**plan["profiles"][0], "operation_id": "original-operation",
                 "jobs": [{**plan["profiles"][0]["pause_candidates"][0], "fingerprint": "original"}]}
     state.update(admissions_closed=True, operation={"id": "original-operation", "action": interrupted,
-        "phase": "candidate-failed", "failed": True, "pause_prepared": [original], "pause_results": []})
+        "phase": "candidate-failed", "failed": True, "keep_config": keep_config,
+        "pause_prepared": [original], "pause_results": []})
     management.write_state(state)
     # Stopping a failed update must work even when the candidate interpreter is gone.
     (site.repo / ".venv-current/bin/python").unlink()

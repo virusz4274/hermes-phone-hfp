@@ -204,6 +204,77 @@ def test_update_publishes_dependencies_before_check_and_fenced_resume(deployment
     assert management.launcher_path().is_file()
 
 
+def preserved_update_files(deployment, monkeypatch):
+    repo, home, old, _, _, _ = deployment
+    monkeypatch.delenv("HFP_MCP_CONFIG", raising=False)
+    monkeypatch.delenv("HFP_MCP_ENV_FILE", raising=False)
+    routing = Path.home() / ".config/hfp-mcp/config.yaml"
+    routing.parent.mkdir(parents=True)
+    routing.write_text("# Preserve routing formatting\nphone: {version: 1}\n")
+    daemon = Path.home() / ".config/hfp-mcp.env"
+    pin = str(management.state_path())
+    content = f"HFP_MCP_CONFIG='{routing}'\nHFP_MCP_MANAGEMENT_FILE='{pin}'\n"
+    daemon.write_text("# Existing service settings\n" + content)
+    (home / ".env").write_text("TEST_SECRET=preserve\n" + content)
+    for path in (daemon, home / ".env"):
+        path.chmod(0o600)
+    return [daemon, home / ".env", routing]
+
+
+def test_keep_config_update_validates_and_preserves_settings_without_sync(deployment, monkeypatch):
+    files = preserved_update_files(deployment, monkeypatch)
+    original = {path: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) for path in files}
+    repo, home, old, states, commands, _ = deployment
+    monkeypatch.setattr(management, "sync_management_environment", lambda *a: pytest.fail("kept configuration was synchronized"))
+    update.perform_update(repo, keep_config=True)
+    assert {path: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) for path in files} == original
+    plugin = next(command for command in commands if str(repo / "setup/install_hermes.py") in command)
+    assert "--keep-config" in plugin
+    assert runtime.read_installation(repo)[0] != old and all(states.values())
+
+
+def test_keep_config_update_preview_is_read_only(deployment, monkeypatch):
+    preserved_update_files(deployment, monkeypatch)
+    repo, home, _, states, commands, _ = deployment
+    original = contents(Path.home()), contents(home), contents(repo)
+    update.perform_update(repo, check=True, keep_config=True)
+    assert (contents(Path.home()), contents(home), contents(repo)) == original
+    assert all(states.values()) and commands == []
+
+
+@pytest.mark.parametrize("invalid", ["pin", "routing"])
+def test_keep_config_update_refuses_inconsistent_settings_before_mutations(deployment, monkeypatch, invalid):
+    files = preserved_update_files(deployment, monkeypatch)
+    repo, home, old, states, commands, _ = deployment
+    if invalid == "pin":
+        (home / ".env").write_text((home / ".env").read_text().replace("state.json", "other-state.json"))
+    else:
+        (home / ".env").write_text((home / ".env").read_text().replace("config.yaml", "different.yaml"))
+    original = {path: path.read_bytes() for path in files}
+    with pytest.raises(ValueError, match="management file|routing paths"):
+        update.perform_update(repo, keep_config=True)
+    assert {path: path.read_bytes() for path in files} == original
+    assert not management.state_path().exists() and commands == []
+    assert runtime.read_installation(repo)[0] == old and all(states.values())
+
+
+@pytest.mark.parametrize("keep_config", [False, True])
+def test_update_retry_preserves_its_configuration_choice(deployment, monkeypatch, keep_config):
+    preserved_update_files(deployment, monkeypatch)
+    repo, home, old, states, commands, failure = deployment
+    failure["step"] = "dependencies"
+    with pytest.raises(subprocess.CalledProcessError):
+        update.perform_update(repo, keep_config=keep_config)
+    saved = management.state_path().read_bytes()
+    assert management.read_state()["operation"]["keep_config"] is keep_config
+    before = list(commands)
+    for check in (False, True):
+        with pytest.raises(ValueError, match="same --keep-config"):
+            update.perform_update(repo, check=check, keep_config=not keep_config)
+    assert management.state_path().read_bytes() == saved and commands == before
+    assert runtime.read_installation(repo)[0] == old and all(states.values())
+
+
 def test_dependency_sensitive_compatibility_failure_keeps_closed_and_stopped(deployment):
     repo, home, old, states, commands, failure = deployment
     failure["step"] = "compatibility"

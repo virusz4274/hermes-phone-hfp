@@ -139,6 +139,7 @@ def install(repo, args):
 
 def update_command(repo, args, argv):
     from setup import git_update, management, runtime, update
+    preservation = {"keep_config": True} if getattr(args, "keep_config", False) else {}
     resume = os.environ.pop(RESUME_ENV, None)
     if resume is not None:
         try:
@@ -155,11 +156,11 @@ def update_command(repo, args, argv):
         except BaseException:
             os.close(descriptor)
             raise
-        return update.perform_update(repo, python=args.python, inherited_lock_fd=descriptor)
+        return update.perform_update(repo, python=args.python, inherited_lock_fd=descriptor, **preservation)
     if args.check:
         source = git_update.inspect(repo, no_pull=args.no_pull)
         print("Source:", source["source_sync"])
-        return update.perform_update(repo, python=args.python, check=True)
+        return update.perform_update(repo, python=args.python, check=True, **preservation)
     with runtime.update_lock(repo) as lock:
         management.validate_launcher(repo)
         source = git_update.synchronize(repo, no_pull=args.no_pull)
