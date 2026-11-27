@@ -77,6 +77,7 @@ addresses, transcripts, or credentials in public reports.
 
 The [compatibility table](compatibility.md) lists the supported software targets
 and known limits. Dated local evidence is preserved in
+[the unified CLI/lifecycle report](cli-lifecycle-2026-11-27.md),
 [the reliability and fresh-install report](reliability-installation-2026-11-27.md),
 [native workflow verification](hermes-owner-flow-verification-2026-10-08.md) and
 [the demo readiness report](demo-readiness-2026-10-07.md); it describes those

@@ -15,7 +15,8 @@ The authorized HFP reset and fresh software installation are also verified in th
 and caller-route configuration and live acceptance remain outstanding.
 
 QOL-02 CLI errors, output modes and bounded status reads are complete in the
-current source candidate; their automated evidence is in the completion archive.
+verified source; their automated evidence is in the completion archive. The
+[rc3 command/lifecycle rollout](docs/cli-lifecycle-2026-11-27.md) is also verified.
 The shared owner readiness API remains pending under OPS-01.
 
 ## Remaining feature integration

@@ -167,16 +167,17 @@ COMPAT-02 and spoken/live consistency remain separate.
 verified on 2026-11-27; see the [rollout report](reliability-installation-2026-11-27.md).
 The HFP-only reset removed five recorded phone session roots and old HFP data
 without migration or restoration. Unrelated Hermes sessions/settings/provider
-credentials and Bluetooth pairing were preserved. A matched `0.1.1rc2` daemon
-and portable plugin from clean source `22f2e40` are installed; all 56 Python
-modules and the daemon wheel match the frozen build. Update checks, daemon
+credentials and Bluetooth pairing were preserved. At that acceptance, a matched
+`0.1.1rc2` daemon and portable plugin from clean source `22f2e40` were installed;
+all 56 Python modules and the daemon wheel matched the frozen build. Update checks, daemon
 liveness and authenticated native API/bridge checks passed with both services active.
 
 Phone address, handset self-number, Gemini API key and caller routes remain
 intentionally unconfigured. Empty routes/default grants admit no incoming calls.
 Phone/provider readiness and live calls were not verified. Identity-dependent
 execution remains unavailable under COMPAT-02. This scoped software acceptance
-does not complete VERIFY-01, DEPLOY-01 or any LIVE item.
+does not complete VERIFY-01, DEPLOY-01 or any LIVE item. The subsequent rc3 CLI
+and lifecycle rollout is recorded [separately](cli-lifecycle-2026-11-27.md).
 
 ### QOL-02
 
