@@ -63,7 +63,7 @@ def deployment(tmp_path, monkeypatch):
         elif normalized[1:4] == ["-m", "pip", "wheel"]:
             wheels = Path(command[command.index("--wheel-dir") + 1])
             wheels.mkdir()
-            (wheels / "hfp_mcp-0.1.1rc1-py3-none-any.whl").write_bytes(b"application wheel")
+            (wheels / "hfp_mcp-0.1.1rc2-py3-none-any.whl").write_bytes(b"application wheel")
         elif normalized[1:4] == ["-m", "pip", "install"] and failure["step"] == "dependencies":
             raise subprocess.CalledProcessError(1, command)
         elif command[-2:] == ["gateway", "stop"]:

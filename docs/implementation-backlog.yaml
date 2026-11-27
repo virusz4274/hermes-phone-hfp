@@ -34,44 +34,6 @@ evidence_fields:
 completed_record: docs/implementation-completed.yaml
 reconciled_on: '2026-11-27'
 items:
-  - id: "QOL-01"
-    title: Strict owned configuration errors
-    kind: "implementation"
-    priority: 1
-    depends_on: []
-    status: "pending"
-    spec_ref: "docs/implementation-spec.md#qol-01"
-    source_refs: []
-    entry_points:
-      - "src/hfp_mcp/routing.py"
-      - "src/hfp_mcp/settings.py"
-      - "src/hfp_mcp/phone_cli.py"
-      - "tests/test_phone_routing.py"
-    requirements:
-    - Reject unknown owned configuration keys and invalid regions even with no routes, using actionable field/type
-      errors.
-    - Reject an explicitly missing --config path. Preserve the already verified optional-default behavior,
-      example configuration and duplicate-key rejection.
-    acceptance:
-    - id: QOL-01-A1
-      scenario: Validate an explicitly missing --config path.
-      expected: Exit 2 and identify the missing requested file; never emit valid=true.
-      verification: automated
-      status: pending
-      evidence: []
-    - id: QOL-01-A2
-      scenario: Parse unknown owned keys such as auto_answr:false, an invalid region with no routes, and remaining
-        malformed nested configuration values.
-      expected: Reject each remaining invalid field/type with actionable errors rather than silently taking
-        a default. Existing duplicate-key rejection and valid/default configuration behavior must keep working.
-      verification: automated
-      status: pending
-      evidence: []
-    implementation_refs: []
-    blocker: null
-    progress_note: Example/default-config acceptance QOL-01-A3 is archived. Duplicate-key rejection is implemented
-      groundwork. Remaining gaps are explicit missing paths, unknown keys, empty-route region validation and
-      remaining malformed-input diagnostics.
   - id: "QOL-02"
     title: "CLI failure handling and output modes"
     kind: "implementation"
@@ -254,79 +216,6 @@ items:
       evidence: []
     implementation_refs: []
     blocker: null
-  - id: TASK-01
-    title: Missing native-job verification status
-    kind: implementation
-    priority: 1
-    depends_on:
-    - QOL-01
-    status: in_progress
-    spec_ref: docs/implementation-spec.md#task-01
-    source_refs:
-    - path: TODO.md
-      item: TASK-01
-    entry_points:
-    - src/hfp_mcp/phone_workflows.py
-    - src/hfp_mcp/workflow_execution.py
-    - src/hfp_mcp/hermes_bridge.py
-    - tests/test_phone_workflows.py
-    requirements:
-    - Make a missing primary native job unverified consistently in workflow status and receipts; it must not
-      remain advertised as a verified scheduled call.
-    - Preserve existing refusal of rescheduling/dialing a missing job. Legacy callback holding and replay/terminal-request
-      safety are completed regression obligations.
-    acceptance:
-    - id: TASK-01-A4
-      scenario: Remove the primary native job, then inspect its workflow status and receipt and attempt rescheduling.
-      expected: The missing job is unverified consistently across views; no verified scheduled receipt, replacement
-        job or call attempt is created. Keep existing safe reschedule refusal and archived legacy holding.
-      verification: automated
-      status: pending
-      evidence: []
-    implementation_refs:
-    - docs/hermes-owner-flow-verification-2026-10-08.md
-    - docs/demo-readiness-2026-10-07.md
-    blocker: null
-    progress_note: Only TASK-01-A4 missing-primary-job verification remains. A probe found public status scheduled/verified=true
-      beside a missing callback component. Replay safety is archived as A5, and legacy holding was separately
-      verified.
-  - id: TASK-02
-    title: Failed reschedule receipt details
-    kind: implementation
-    priority: 1
-    depends_on:
-    - TASK-01
-    status: in_progress
-    spec_ref: docs/implementation-spec.md#task-02
-    source_refs:
-    - path: TODO.md
-      item: TASK-02
-    entry_points:
-    - src/hfp_mcp/phone_tasks.py
-    - src/hfp_mcp/reminders.py
-    - src/hfp_mcp/callbacks.py
-    - tests/test_phone_tasks.py
-    - src/hfp_mcp/phone_workflows.py
-    requirements:
-    - Preserve callback identity and requested/effective times in failed rescheduling tool/task receipts so
-      they agree with retained workflow status.
-    - Keep an unverified result while a move remains unresolved and do not claim successful scheduling or
-      call completion. Lost-response recovery is already verified and archived.
-    acceptance:
-    - id: TASK-02-A2
-      scenario: Request 4:30 while the native job remains at 6:00 or its update cannot be verified.
-      expected: Status, task receipts, and reports expose the requested/effective mismatch or uncertainty
-        without claiming a successful move.
-      verification: automated
-      status: pending
-      evidence: []
-    implementation_refs:
-    - docs/hermes-owner-flow-verification-2026-10-08.md
-    - docs/demo-readiness-2026-10-07.md
-    blocker: null
-    progress_note: Only TASK-02-A2 remains. The reschedule exception response currently drops callback identity
-      and requested/effective time fields before schedule_result records its task receipt. A3 recovery/replay
-      acceptance is archived.
   - id: WORKFLOW-01
     title: Remaining native-capability and worker-recovery acceptance
     kind: automated_verification
@@ -367,42 +256,6 @@ items:
       without calls or model-client construction. A6 remains for other capability failures, an in-flight model
       timeout and report-only dead-worker recovery.
     blocker: null
-  - id: TASK-03
-    title: Corrected task labels and acknowledgement data
-    kind: implementation
-    priority: 1
-    depends_on:
-    - TASK-02
-    status: in_progress
-    spec_ref: docs/implementation-spec.md#task-03
-    source_refs:
-    - path: TODO.md
-      item: TASK-03
-    entry_points:
-    - src/hfp_mcp/phone_tasks.py
-    - src/hfp_mcp/phone_controller.py
-    - src/hfp_mcp/gemini_live.py
-    requirements:
-    - Update the persisted/public task label and acknowledgement data when the caller corrects the current
-      request.
-    - Reuse existing request/context separation and same-run steering; unrelated notes must remain data and
-      a correction must not admit another run.
-    acceptance:
-    - id: TASK-03-A1
-      scenario: Submit a new request with unrelated old notes, then correct its text and requested task label
-        on the same logical task.
-      expected: Persisted/public labels and acknowledgement data follow the corrected request. Preserve existing
-        correct delegated text, one-run steering and unrelated-notes isolation.
-      verification: automated
-      status: pending
-      evidence: []
-    implementation_refs:
-    - docs/hermes-owner-flow-verification-2026-10-08.md
-    - docs/demo-readiness-2026-10-07.md
-    blocker: null
-    progress_note: The combined unrelated-notes/new-request/correction probe preserved actual request text
-      and steered one run, but the requested new label was ignored and the old label remained. Keep A1 open
-      for that gap rather than rebuilding request envelopes or steering.
   - id: "OWNER-01"
     title: Owner lookup message integration
     kind: "implementation"
@@ -932,7 +785,7 @@ items:
       - "docs/demo-readiness-2026-10-07.md"
     blocker: null
     progress_note: Earlier deployment checks are archived as historical evidence. A final-scope rollout after
-      VERIFY-01 remains pending; INSTALL-01 separately tracks this host legacy-layout migration.
+      VERIFY-01 remains pending; INSTALL-01 separately tracks this host's authorized HFP reset and fresh installation.
   - id: "LIVE-01"
     title: "Live owner workflow acceptance"
     kind: "live_acceptance"
@@ -1219,27 +1072,28 @@ items:
     implementation_refs: []
     blocker: null
   - id: INSTALL-01
-    title: Migrate the existing host to the supported daemon installation layout
+    title: Reset HFP data and install a fresh matched daemon and plugin
     kind: deployment
     priority: 2
     depends_on:
       - COMPAT-01
     status: pending
-    spec_ref: docs/maintenance.md
+    spec_ref: docs/implementation-spec.md#install-01
     source_refs: []
     entry_points:
+      - setup/reset.py
       - setup/install.sh
       - setup/update.py
       - setup/install_hermes.py
     requirements:
-      - Preserve existing configuration, caller data, Bluetooth enrollment and the old environment before migrating the legacy real-directory .venv.
+      - Use the explicitly authorized HFP-only destructive reset and fresh installation; discard old HFP configuration, credentials, caller data and owned native work without migration or restoration.
+      - Preserve unrelated Hermes settings, provider credentials, profiles, jobs and history, Bluetooth pairing and shared host packages.
       - Install and verify a matched daemon and PM-published portable plugin using the recorded wheel/symlink layout.
-      - Use idle checks and the existing documented cutover process; record loaded-code identity separately from source verification.
+      - Preview ownership, refuse active or unresolved work, use native cleanup guards and leave services stopped until fresh configuration is ready; record loaded-code identity separately from source verification.
     acceptance:
     - id: INSTALL-01-A1
-      scenario: Perform a backed-up migration on the existing host and run authenticated readiness checks.
-      expected: Recorded installation is accepted by setup/update.py --check; daemon and gateway load the
-        matching tested build with feature limitations reported accurately.
+      scenario: Preview and apply the authorized HFP reset on the existing host, install and configure a fresh matched pair, and run authenticated readiness checks.
+      expected: Only HFP-owned data is discarded; unrelated Hermes data and pairing remain. The recorded installation is accepted by setup/update.py --check, and daemon and gateway load the matching tested build with feature limitations reported accurately. Source tests alone do not satisfy this rollout check.
       verification: deployment
       status: pending
       evidence: []

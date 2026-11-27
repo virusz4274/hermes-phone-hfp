@@ -9,7 +9,8 @@ feature because a related extension or verification check is still open.
 
 Reconciled 2026-11-27. Native scheduling, scoped owner lookup, task lifetime
 controls and the current Hermes persistence migration already have implementation
-and scoped verification. The current operation guides describe their behavior:
+and scoped verification. QOL-01 and TASK-01/02/03 are now archived as completed
+source work; their regression contract is retained below. The current operation guides describe their behavior:
 [phone workflows](hermes-call-workflows.md), [routing](phone-routing.md), and
 [compatibility](compatibility.md). Remaining scenario-specific checks below do
 not establish new deployment, provider or physical-call acceptance.
@@ -24,7 +25,7 @@ Keep completed checks covered by regression tests without listing them as new wo
 
 Deployment, physical calls, provider behavior and audio investigations have
 separate items. Historical scoped deployments do not verify the current build.
-INSTALL-01 remains the current host's installation migration; DEPLOY-01 covers
+INSTALL-01 remains the current host's authorized HFP reset and fresh installation; DEPLOY-01 covers
 the later final implementation rollout. COMPAT-02 remains deferred until the
 other compatibility and installation work is finished.
 
@@ -111,19 +112,52 @@ those distinctions instead of claiming a partial feature is fully finished.
   existing authentication. No raw audio retention or live provider probe is
   enabled merely to implement diagnostics.
 
-## Implementation requirements
+## Completed reliability contract
+
+These items are complete in source with focused tests and a 1134-test full-suite
+pass on 2026-11-27. The [archive](implementation-completed.yaml) records exact
+commands and working-tree scope. This evidence does not complete installation, final integrated acceptance,
+provider checks or live calls. Earlier passed checks remain regression obligations.
 
 ### QOL-01
 
-**Strict owned configuration errors.** Reject unknown owned `phone` keys and
-invalid regions even with no routes. Reject an explicitly missing `--config`
-path, and make remaining malformed nested-value errors identify the field/type
-without echoing secrets. Concrete open failures include `auto_answr: false`, an
-invalid empty-route region and a missing explicitly selected file.
+**Strict owned configuration errors.** Unknown owned `phone` keys, invalid
+regions even without routes, malformed nested values and an explicitly missing
+`--config` path are rejected with safe field errors. Validation failures exit 2;
+operational file errors exit 1. Unrelated root sections remain outside the owned
+schema. Optional missing-default routing disablement, duplicate-key rejection
+and valid example configuration remain supported.
 
-Example loading, optional missing-default routing disablement and duplicate YAML
-key rejection already work and are archived. Preserve those behaviors while
-adding strict errors; they are not new implementation tasks.
+### TASK-01
+
+**Native schedule verification.** Workflow status and receipts share a read-only
+projection of the required pending native jobs. Missing, unreadable, paused,
+claimed or changed jobs are unverified; status reads neither persist a hold nor
+recreate jobs. Consumed notifications and firing/terminal history retain their
+meaning. Existing reschedule refusal, immutable historical replay and legacy
+holding remain covered.
+
+### TASK-02
+
+**Failed reschedule receipts.** Authorized failure receipts retain callback
+identity and requested/observed native times. A verified unchanged schedule is
+distinguished from an unresolved move or unknown effective time. Failure details
+are authorized again after observation, replace earlier success receipts for the
+same callback, and ground task acknowledgements without claiming a successful
+correction. Existing lost-response recovery remains covered.
+
+### TASK-03
+
+**Corrected labels and acknowledgements.** Accepted corrections update persisted,
+public and acknowledgement labels on the same task. Omission preserves the
+selected task's label; explicit labels are nonempty strings, trimmed and limited
+to 120 characters. Timeout or rejection leaves the prior label, and authority and
+execution identity are rechecked before committing a late acceptance. The
+correction-only fallback after a native 409 retains the label without replaying original work or changing the
+immutable creation fingerprint. Synthetic supported contexts verify this behavior;
+COMPAT-02 and spoken/live consistency remain separate.
+
+## Implementation requirements
 
 ### QOL-02
 
@@ -172,29 +206,6 @@ exception bodies and provider responses. Use private permissions and refuse
 overwrite. Application queue drops are not Bluetooth packet-loss measurements,
 and an unrelated call's counters cannot establish a static cause.
 
-### TASK-01
-
-**Missing native-job verification status.** Finish TASK-01-A4 by making a
-missing primary native job unverified in workflow status and receipts. The
-current refusal of rescheduling is safe, but the public snapshot can still show
-`scheduled` and `verification.verified=true` beside a missing callback component.
-Do not create a replacement job or call to hide that missing evidence.
-
-Replay/change-of-arguments/terminal-state safety is archived as TASK-01-A5.
-Legacy callback holding was also verified through the application startup path;
-keep those behaviors as regression obligations rather than new work.
-
-### TASK-02
-
-**Failed reschedule receipt details.** Finish TASK-02-A2 by carrying callback
-identity and requested/effective times through failed tool/task receipts. Workflow
-status retains those values, but the exception response currently drops them
-before recording the task receipt. Status, voice guidance and reports must agree
-on a failed or unverified move, without claiming a successful correction.
-
-Held-state recovery after a lost update response and replay of the verified
-existing job are archived as TASK-02-A3; no recovery mechanism needs rebuilding.
-
 ### WORKFLOW-01
 
 **Remaining native-capability and worker-recovery acceptance.** Complete the
@@ -208,19 +219,6 @@ deadline, missing run-identity refusal and legacy callback holding have now been
 verified. Preserve the existing native workflow and these safeguards. Agent
 identity work remains deferred under COMPAT-02; physical-call acceptance remains
 separate under LIVE-03.
-
-### TASK-03
-
-**Corrected task labels and acknowledgement data.** Finish TASK-03-A1 by
-updating the persisted/public label when the caller corrects a task. The combined
-unrelated-notes/new-request/correction probe delivered the right text and steered
-one existing run, but returned the old label despite a requested replacement.
-Acknowledgement data must follow the corrected request too.
-
-Request/context separation, actual correction text, same-run steering, lifetime
-and wait-for-confirmation controls are implemented regression obligations. Spoken
-consistency remains live acceptance; no model-behavior guarantee is inferred from
-the synthetic request/label checks.
 
 ### OWNER-01
 
@@ -362,6 +360,19 @@ Update usage/configuration, data handling, compatibility, and upgrade docs for
 new behavior. Test migrations preserve existing notes, call IDs, and task links.
 Public installation docs must not imply the live matrix was completed by CI.
 
+### INSTALL-01
+
+**Authorized reset and fresh matched installation.** This host rollout remains
+pending until observed. Preview and apply `setup/reset.py` to discard HFP-owned
+configuration, credentials, caller data and native work, then install a fresh
+matched daemon/plugin pair using the recorded wheel/symlink layout. Old HFP data
+is not migrated or restored. Refuse active/unresolved work and ambiguous ownership;
+use native cleanup guards. Preserve unrelated Hermes data, provider credentials,
+profiles and jobs, Bluetooth pairing and shared packages. Leave services stopped
+until fresh routes and credentials are configured, then verify authenticated
+readiness and loaded-code identity. Source/reset tests do not complete this
+deployment check or authorize live calls.
+
 ### DEPLOY-01
 
 **Coordinated deployment acceptance.** External step: once explicitly authorized,
@@ -369,7 +380,7 @@ settle active calls/tasks, back up linked stores, update daemon and plugin toget
 restart affected services, validate routes/readiness, and verify running identities.
 Complete DEPLOY-01-A4 for the final verified implementation. The earlier scoped
 A1–A3 deployment checks are archived, and INSTALL-01 separately tracks this host's
-legacy-layout migration. Record installed revisions and rollback references. Do not repair old task records
+authorized reset and fresh installation. Record installed revisions and rollback references. Do not repair old task records
 without a specific authorized data-repair request. Use the existing manual
 maintenance procedures rather than inventing an automatic updater.
 

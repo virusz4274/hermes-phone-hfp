@@ -14,6 +14,49 @@ scheduling. In-call Hermes actions, background tasks, classic voice, and agent
 follow-up decisions require an exact run identity API that is still deferred.
 See [current feature availability](docs/compatibility.md#deferred-run-identity).
 
+## Upgrading an old installation: reset and reinstall
+
+**The `0.1.1rc2` preview changes the installation layout. Older installations may
+break after updating the source. Use a clean reset and install the daemon and
+Hermes plugin together; old HFP data is not migrated.**
+
+From a checkout of the newest version, run these commands as the service user.
+The first command previews the cleanup; `--apply` permanently deletes HFP routes,
+credentials, notes, call/transcript history, recorded phone sessions and scheduled
+phone work. It stops affected services and leaves them stopped. It preserves
+unrelated Hermes settings, provider credentials, profiles, plugins, jobs and
+history, plus the phone's Bluetooth pairing.
+
+```bash
+python3 setup/reset.py --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --check
+python3 setup/reset.py --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --apply
+sudo bash setup/install.sh --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
+```
+
+The reset supports the standard local layout and recorded HFP profiles. It
+refuses active or unresolved work, ambiguous ownership and custom/shared storage
+paths. Resolve the reported blocker before retrying; do not delete the whole
+Hermes home, `state.db`, `cron/` directory or Bluetooth pairing. Preview performs
+no HFP data, service or dependency changes; Hermes may perform its normal launcher
+lease bookkeeping. The fresh installer performs normal host/Bluetooth setup.
+
+After installation, [configure credentials and your caller routes](docs/install.md#5-set-credentials)
+again, including the Gemini API key and a new phone binding secret. Reuse the
+existing Hermes API key rather than changing unrelated clients. Then run:
+
+```bash
+HERMES_HOME="$HOME/.hermes" hermes gateway start
+systemctl --user restart hfp-mcp.service
+.venv/bin/hfp-mcp route validate
+.venv/bin/hfp-mcp phone status
+.venv/bin/hfp-mcp doctor
+```
+
+With no caller routes, incoming calls are not admitted. A successful installation
+does not verify live calling or restore identity-dependent features. For later
+updates of the new layout, use the [ordinary updater](docs/maintenance.md#updating-an-installation);
+resetting is an explicit destructive action, never an automatic update step.
+
 ### What you can do
 - **Personal assistant:** Call Hermes to manage tasks and use your configured tools with normal approval safeguards. Calendar lookup and booking require an installed, authorized Hermes integration.
 - **Receptionist routes:** Admit known or guest callers with isolated memory and explicitly permitted tools. Message delivery and appointment booking require caller-aware integrations; a built-in message-taking tool and owner inbox remain planned.

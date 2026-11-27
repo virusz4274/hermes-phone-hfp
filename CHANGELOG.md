@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.1rc2 — reliability and clean installation
+
+- Reject invalid HFP configuration with field-specific, secret-safe errors,
+  including unknown owned keys, unsupported regions and explicit missing paths.
+- Verify public schedules against live native jobs without recreating deleted
+  jobs. Retain callback identity and requested/observed times in failed
+  reschedule receipts, including task acknowledgements.
+- Persist explicitly corrected task labels only after accepted native steering,
+  preserving omitted labels and refusing stale acknowledgements.
+- Add dry-run-first `setup/reset.py`. Explicit `--apply` discards the old HFP
+  installation and data through native guards while retaining unrelated Hermes
+  state and Bluetooth pairing. Document clean reinstallation; no legacy-data
+  migration is provided.
 
 - Target Hermes `c925e8bbc4`: replace deprecated session storage with typed
   persistence APIs, use shared manual compression and guarded deletion, and
@@ -29,7 +41,7 @@
   setup and `setup/update.py` with read-only checks, explicit host-Python changes,
   retained Gemini selection, idle cutover, and previous-environment retention.
   Routine updates do not run privileged host setup or upgrade Hermes. Legacy
-  real-directory venvs require a documented clean reinstall; user data is retained.
+  real-directory venvs require the explicit reset/fresh-install procedure above.
 
 - Breaking installer change: use `--hermes` with managed Hermes instead of
   `--python`. Bundle the portable supporting package as a buildable plugin so

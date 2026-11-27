@@ -90,6 +90,309 @@ items:
   - tests/test_deferred_run_identity.py
   - tests/test_hermes_capabilities.py
   blocker: null
+- id: QOL-01
+  title: Strict owned configuration errors
+  kind: implementation
+  priority: 1
+  depends_on: []
+  status: done
+  spec_ref: docs/implementation-spec.md#qol-01
+  source_refs: []
+  entry_points:
+  - src/hfp_mcp/routing.py
+  - src/hfp_mcp/settings.py
+  - src/hfp_mcp/phone_cli.py
+  - tests/test_phone_routing.py
+  requirements:
+  - Reject unknown owned configuration keys and invalid regions even with no routes, using actionable
+    field/type errors.
+  - Reject an explicitly missing --config path. Preserve the already verified optional-default behavior,
+    example configuration and duplicate-key rejection.
+  acceptance:
+  - id: QOL-01-A1
+    scenario: Validate an explicitly missing --config path.
+    expected: Exit 2 and identify the missing requested file; never emit valid=true.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -m pytest -q tests/test_routing_validation.py tests/test_phone_routing.py
+        tests/test_security_settings.py
+      result: 175 passed on 2026-11-27 with the existing Starlette deprecation warning. Explicit missing
+        configuration exits 2; unknown owned keys, invalid empty-route regions and malformed nested values
+        are rejected with safe field errors. Valid examples, optional missing defaults and unrelated root
+        sections remain supported.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_phone_routing.py
+      - tests/test_security_settings.py
+      - setup/phone.example.yaml
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  - id: QOL-01-A2
+    scenario: Parse unknown owned keys such as auto_answr:false, an invalid region with no routes, and
+      remaining malformed nested configuration values.
+    expected: Reject each remaining invalid field/type with actionable errors rather than silently taking
+      a default. Existing duplicate-key rejection and valid/default configuration behavior must keep working.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -m pytest -q tests/test_routing_validation.py tests/test_phone_routing.py
+        tests/test_security_settings.py
+      result: 175 passed on 2026-11-27 with the existing Starlette deprecation warning. Explicit missing
+        configuration exits 2; unknown owned keys, invalid empty-route regions and malformed nested values
+        are rejected with safe field errors. Valid examples, optional missing defaults and unrelated root
+        sections remain supported.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_phone_routing.py
+      - tests/test_security_settings.py
+      - setup/phone.example.yaml
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - tests/test_routing_validation.py
+  - tests/test_phone_routing.py
+  - tests/test_security_settings.py
+  - setup/phone.example.yaml
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: Example/default-config acceptance QOL-01-A3 is archived. Duplicate-key rejection
+    is implemented groundwork. Remaining gaps are explicit missing paths, unknown keys, empty-route region
+    validation and remaining malformed-input diagnostics.
+  completion_note: The remaining strict owned-configuration gaps are complete. Earlier valid/default/example
+    acceptance QOL-01-A3 remains in completed_acceptance. This does not complete QOL-02 CLI usability
+    or installation acceptance.
+- id: TASK-01
+  title: Missing native-job verification status
+  kind: implementation
+  priority: 1
+  depends_on:
+  - QOL-01
+  status: done
+  spec_ref: docs/implementation-spec.md#task-01
+  source_refs:
+  - path: TODO.md
+    item: TASK-01
+  entry_points:
+  - src/hfp_mcp/phone_workflows.py
+  - src/hfp_mcp/workflow_execution.py
+  - src/hfp_mcp/hermes_bridge.py
+  - tests/test_phone_workflows.py
+  requirements:
+  - Make a missing primary native job unverified consistently in workflow status and receipts; it must
+    not remain advertised as a verified scheduled call.
+  - Preserve existing refusal of rescheduling/dialing a missing job. Legacy callback holding and replay/terminal-request
+    safety are completed regression obligations.
+  acceptance:
+  - id: TASK-01-A4
+    scenario: Remove the primary native job, then inspect its workflow status and receipt and attempt
+      rescheduling.
+    expected: The missing job is unverified consistently across views; no verified scheduled receipt,
+      replacement job or call attempt is created. Keep existing safe reschedule refusal and archived legacy
+      holding.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q tests/test_schedule_reliability.py tests/test_phone_workflows.py
+        tests/test_phone_tasks.py tests/test_gateway_reminder_delivery.py tests/test_owner_notes.py tests/test_callback_policy.py
+        tests/test_callback_rescheduling.py -o faulthandler_timeout=60
+      result: 180 passed on 2026-11-27 with the existing Starlette deprecation warning. Missing, unreadable,
+        paused, changed or claimed primary jobs project unverified consistently without persistence writes,
+        recreation or calls. Consumed notifications and firing/terminal workflow history retain their
+        correct meaning.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_schedule_reliability.py
+      - tests/test_phone_workflows.py
+      - src/hfp_mcp/phone_workflows.py
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - docs/hermes-owner-flow-verification-2026-10-08.md
+  - docs/demo-readiness-2026-10-07.md
+  - tests/test_schedule_reliability.py
+  - tests/test_phone_workflows.py
+  - src/hfp_mcp/phone_workflows.py
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: Only TASK-01-A4 missing-primary-job verification remains. A probe found public
+    status scheduled/verified=true beside a missing callback component. Replay safety is archived as A5,
+    and legacy holding was separately verified.
+  completion_note: The missing-native-job projection gap is complete. Earlier reschedule, replay, terminal-state
+    and legacy holding evidence remains in completed_acceptance; historical operation replay stays immutable.
+    No rollout or physical-call acceptance is inferred.
+- id: TASK-02
+  title: Failed reschedule receipt details
+  kind: implementation
+  priority: 1
+  depends_on:
+  - TASK-01
+  status: done
+  spec_ref: docs/implementation-spec.md#task-02
+  source_refs:
+  - path: TODO.md
+    item: TASK-02
+  entry_points:
+  - src/hfp_mcp/phone_tasks.py
+  - src/hfp_mcp/reminders.py
+  - src/hfp_mcp/callbacks.py
+  - tests/test_phone_tasks.py
+  - src/hfp_mcp/phone_workflows.py
+  requirements:
+  - Preserve callback identity and requested/effective times in failed rescheduling tool/task receipts
+    so they agree with retained workflow status.
+  - Keep an unverified result while a move remains unresolved and do not claim successful scheduling or
+    call completion. Lost-response recovery is already verified and archived.
+  acceptance:
+  - id: TASK-02-A2
+    scenario: Request 4:30 while the native job remains at 6:00 or its update cannot be verified.
+    expected: Status, task receipts, and reports expose the requested/effective mismatch or uncertainty
+      without claiming a successful move.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q tests/test_schedule_reliability.py tests/test_phone_workflows.py
+        tests/test_phone_tasks.py tests/test_gateway_reminder_delivery.py tests/test_owner_notes.py tests/test_callback_policy.py
+        tests/test_callback_rescheduling.py -o faulthandler_timeout=60
+      result: 180 passed on 2026-11-27 with the existing Starlette deprecation warning. Real registered
+        reschedule handlers retain authorized callback identity and requested/observed times after rejection
+        or lost response, replace earlier success receipts, and ground task messages in unverified outcomes.
+        Unknown effective times stay null; live authority is rechecked before failure details return.
+        No calls, messages or providers.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_schedule_reliability.py
+      - src/hfp_mcp/hermes_bridge.py
+      - src/hfp_mcp/phone_workflows.py
+      - src/hfp_mcp/phone_messages.py
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - docs/hermes-owner-flow-verification-2026-10-08.md
+  - docs/demo-readiness-2026-10-07.md
+  - tests/test_schedule_reliability.py
+  - src/hfp_mcp/hermes_bridge.py
+  - src/hfp_mcp/phone_workflows.py
+  - src/hfp_mcp/phone_messages.py
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: Only TASK-02-A2 remains. The reschedule exception response currently drops callback
+    identity and requested/effective time fields before schedule_result records its task receipt. A3 recovery/replay
+    acceptance is archived.
+  completion_note: The failed-reschedule receipt gap is complete. Existing recovery/replay evidence remains
+    in completed_acceptance. Effective schedule certainty is explicit and does not imply the requested
+    change succeeded.
+- id: TASK-03
+  title: Corrected task labels and acknowledgement data
+  kind: implementation
+  priority: 1
+  depends_on:
+  - TASK-02
+  status: done
+  spec_ref: docs/implementation-spec.md#task-03
+  source_refs:
+  - path: TODO.md
+    item: TASK-03
+  entry_points:
+  - src/hfp_mcp/phone_tasks.py
+  - src/hfp_mcp/phone_controller.py
+  - src/hfp_mcp/gemini_live.py
+  requirements:
+  - Update the persisted/public task label and acknowledgement data when the caller corrects the current
+    request.
+  - Reuse existing request/context separation and same-run steering; unrelated notes must remain data
+    and a correction must not admit another run.
+  acceptance:
+  - id: TASK-03-A1
+    scenario: Submit a new request with unrelated old notes, then correct its text and requested task
+      label on the same logical task.
+    expected: Persisted/public labels and acknowledgement data follow the corrected request. Preserve
+      existing correct delegated text, one-run steering and unrelated-notes isolation.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q tests/test_task_labels.py tests/test_phone_tasks.py
+        tests/test_phone_conversations.py tests/test_gemini_live.py tests/test_deferred_run_identity.py
+        -o faulthandler_timeout=60
+      result: 180 passed on 2026-11-27. Accepted steering persists replacement labels and returns matching
+        acknowledgements; omitted labels preserve current tasks. Validation, timeout/rejection, stop/revocation/expiry,
+        same-attempt checks, 409 follow-ups, durable reload and immutable creation replay pass with synthetic
+        supported run identities. Exact native run identity and spoken/live behavior remain unverified.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_task_labels.py
+      - tests/test_phone_tasks.py
+      - tests/test_phone_conversations.py
+      - tests/test_deferred_run_identity.py
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - docs/hermes-owner-flow-verification-2026-10-08.md
+  - docs/demo-readiness-2026-10-07.md
+  - tests/test_task_labels.py
+  - tests/test_phone_tasks.py
+  - tests/test_phone_conversations.py
+  - tests/test_deferred_run_identity.py
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: The combined unrelated-notes/new-request/correction probe preserved actual request
+    text and steered one run, but the requested new label was ignored and the old label remained. Keep
+    A1 open for that gap rather than rebuilding request envelopes or steering.
+  completion_note: The remaining corrected-label gap is complete. Earlier request/context separation and
+    task-lifetime checks remain in completed_acceptance. This does not enable identity-dependent execution
+    while COMPAT-02 is pending.
 completed_acceptance:
 - item_id: TASK-01
   title: Native call rescheduling

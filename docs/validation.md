@@ -40,6 +40,18 @@ deferred; a passing storage/scheduling check does not claim delegation works.
 It blocks external connections and does not place calls or send messages. It does
 not establish live model quality or delivery behavior.
 
+The reset helper also has an offline integration check against the managed
+Hermes launcher:
+
+```bash
+python3 scripts/check_reset.py --hermes hermes
+```
+
+It creates a disposable home, removes owned paused jobs, generated scripts and
+native sessions through the real APIs, and verifies unrelated records and shared
+settings survive repeated cleanup. External connections are blocked. The reset
+unit tests separately cover host paths, service guards and destructive cleanup.
+
 ## Hardware and provider checks
 
 Automated checks do not certify Bluetooth adapters, phones, providers, or call

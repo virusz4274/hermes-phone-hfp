@@ -91,7 +91,8 @@ def validate_fresh(repo):
         raise ValueError(
             "This installer requires a fresh checkout without .venv. "
             "Use setup/update.py for the new layout, or follow the clean-reinstall instructions "
-            "for legacy installs. Configuration and data must be retained."
+            "for legacy installs. setup/reset.py --check previews an explicit destructive reset; "
+            "--apply discards HFP configuration and data before a fresh installation."
         )
 
 

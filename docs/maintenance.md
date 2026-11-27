@@ -1,6 +1,6 @@
 # Maintenance
 
-Installations and updates are explicitly invoked, and full removal is manual.
+Installations, updates and destructive resets are explicitly invoked.
 There is no background auto-update or automatic full uninstall. `main` is the
 normal install source; there is no separate release branch or per-fix tagging process.
 
@@ -11,6 +11,8 @@ normal install source; there is no separate release branch or per-fix tagging pr
 | `sudo bash setup/install.sh [--with-gemini] [--hermes-home …] [--hermes …] [--python …]` | Fresh host setup and wheel-based daemon environment; optional Hermes PM installation; refuses an existing `.venv` | Starts the HFP user service, restarts Bluetooth during host setup, and restarts a gateway only if it was previously running |
 | `python3 setup/update.py [--python …]` | Builds a replacement venv, retains recorded Python/features/home, updates the plugin via PM and selects the new environment | Refuses active calls/workers; restarts previously running services and verifies readiness |
 | `python3 setup/update.py --check` | Read-only layout, Python, native-binding, application-dependency and configuration checks | No service changes or Hermes bootstrap |
+| `python3 setup/reset.py [--hermes-home …] [--hermes …] [--check]` | Preview HFP-owned cleanup, including exact native job/session identities; default action is preview | Refuses active/unresolved work; no HFP data/service/dependency changes |
+| `python3 setup/reset.py [--hermes-home …] [--hermes …] --apply` | Permanently remove validated HFP configuration, credentials, state, owned native jobs/sessions, plugin and daemon environments | Uses native activity/deletion guards, stops gateways and disables/stops HFP; leaves services stopped |
 | `python3 setup/install_hermes.py --home … --hermes …` | Uses Hermes PM to publish the plugin and its bundled portable package, backs up replaced files, removes obsolete phone-plugin copies from discovery, enables the plugin, and connects both environment files to the routing YAML (creating an empty-route starter if missing) | Does not restart Hermes |
 
 The Hermes installer automates the routing file path and starter YAML. Setup does
@@ -57,15 +59,28 @@ candidate in disposable user state.
 
 ### Legacy clean reinstall
 
-Old real-directory `.venv` installs are deliberately not migrated automatically.
-Finish calls/workers, stop the affected gateway through its normal activity guard,
-and disable/stop the old `hfp-mcp.service`. Back up configuration, credentials,
-pairing and all linked state listed below; do not delete those files or saved jobs.
-Use a fresh checkout without `.venv`, then run the combined installer with the
-existing Hermes home. It replaces the service definition and preserves existing
-environment/routing settings. Start the gateway manually if it was stopped before
-installation, then check routing, readiness and phone status. Keep the old checkout
-until the new setup is verified.
+Old real-directory `.venv` installations are not migrated. The `0.1.1rc2` preview
+uses the explicit [reset and fresh-install procedure](../README.md#upgrading-an-old-installation-reset-and-reinstall).
+Finish active work, preview with `python3 setup/reset.py --check`, then use
+`--apply` to discard the old HFP installation/data before running the combined
+installer. Select `--hermes-home` and `--hermes` when using a non-default profile
+or launcher. No legacy HFP data is restored or migrated.
+
+The helper works without the old daemon Python or a valid routing configuration.
+It snapshots old SQLite databases and WAL files into disposable storage for
+read-only discovery, and uses Hermes's managed runtime for guarded job/session
+and plugin removal. Ownership ledgers remain until native cleanup succeeds.
+Unknown ownership, unsupported custom/shared paths or active/unresolved work
+refuse cleanup. On failure, keep services stopped, resolve the blocker and rerun
+the preview; removed work is never replayed. Rerunning completed cleanup is safe.
+
+Only HFP-owned files and shared configuration entries are removed. Unrelated
+Hermes profiles/settings/provider credentials/jobs/history, shared native databases
+and execution logs, Bluetooth bonds and shared system packages remain. Historical
+Hermes delivery/execution logs follow Hermes's own retention. The normal installer
+may retain host configuration safety backups; reset is not a system-wide purge.
+After fresh installation, configure HFP credentials and routes, start the gateway
+manually and check status/readiness. Live call acceptance remains separate.
 
 ### Update failure recovery
 

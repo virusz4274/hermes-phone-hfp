@@ -6,17 +6,9 @@ This queue names remaining gaps. Details and dependencies are in the
 [specification](docs/implementation-spec.md). Verified work is in the
 [completion archive](docs/implementation-completed.yaml).
 
-## Remaining fixes
-
-- [ ] [QOL-01](docs/implementation-spec.md#qol-01) — Reject unknown owned keys,
-  invalid empty-route regions and explicitly missing configuration files with
-  actionable field errors.
-- [ ] [TASK-01](docs/implementation-spec.md#task-01) — Stop advertising a missing
-  primary native job as a verified scheduled call.
-- [ ] [TASK-02](docs/implementation-spec.md#task-02) — Retain callback identity and
-  requested/effective times in failed rescheduling tool/task receipts.
-- [ ] [TASK-03](docs/implementation-spec.md#task-03) — Update persisted/public
-  task labels and acknowledgement data when the caller corrects a task.
+The completed configuration, native-job verification, failed-reschedule receipt
+and corrected-task-label fixes are archived with source-test evidence. Installation
+and live acceptance remain separate.
 
 ## Remaining feature integration
 
@@ -52,8 +44,10 @@ This queue names remaining gaps. Details and dependencies are in the
 - [ ] [VERIFY-01](docs/implementation-spec.md#verify-01) — Run final integrated
   office, isolation, migration, package and documentation acceptance after its
   unfinished dependencies are ready.
-- [ ] **INSTALL-01** — Migrate the existing host's legacy environment layout and
-  install a matched daemon/plugin pair with backups and loaded-code checks.
+- [ ] [INSTALL-01](docs/implementation-spec.md#install-01) — Apply the authorized
+  HFP-only destructive reset, install a fresh matched daemon/plugin pair and
+  verify loaded code. Preserve unrelated Hermes data and Bluetooth pairing;
+  discard old HFP data without migration or restoration.
 - [ ] [DEPLOY-01](docs/implementation-spec.md#deploy-01) — Verify final implementation
   rollout after VERIFY-01; historical deployments do not verify current changes.
 - [ ] [LIVE-01](docs/implementation-spec.md#live-01),
