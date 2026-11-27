@@ -785,7 +785,7 @@ items:
       - "docs/demo-readiness-2026-10-07.md"
     blocker: null
     progress_note: Earlier deployment checks are archived as historical evidence. A final-scope rollout after
-      VERIFY-01 remains pending; INSTALL-01 separately tracks this host's authorized HFP reset and fresh installation.
+      VERIFY-01 remains pending; archived INSTALL-01 records the completed HFP reset and fresh software installation without satisfying this final-scope rollout.
   - id: "LIVE-01"
     title: "Live owner workflow acceptance"
     kind: "live_acceptance"
@@ -1067,34 +1067,6 @@ items:
       expected: Evidence supports the mitigation or states the remaining limitation; no unrelated counters,
         assumed battery cause, or unrequested raw audio recording.
       verification: live
-      status: pending
-      evidence: []
-    implementation_refs: []
-    blocker: null
-  - id: INSTALL-01
-    title: Reset HFP data and install a fresh matched daemon and plugin
-    kind: deployment
-    priority: 2
-    depends_on:
-      - COMPAT-01
-    status: pending
-    spec_ref: docs/implementation-spec.md#install-01
-    source_refs: []
-    entry_points:
-      - setup/reset.py
-      - setup/install.sh
-      - setup/update.py
-      - setup/install_hermes.py
-    requirements:
-      - Use the explicitly authorized HFP-only destructive reset and fresh installation; discard old HFP configuration, credentials, caller data and owned native work without migration or restoration.
-      - Preserve unrelated Hermes settings, provider credentials, profiles, jobs and history, Bluetooth pairing and shared host packages.
-      - Install and verify a matched daemon and PM-published portable plugin using the recorded wheel/symlink layout.
-      - Preview ownership, refuse active or unresolved work, use native cleanup guards and leave services stopped until fresh configuration is ready; record loaded-code identity separately from source verification.
-    acceptance:
-    - id: INSTALL-01-A1
-      scenario: Preview and apply the authorized HFP reset on the existing host, install and configure a fresh matched pair, and run authenticated readiness checks.
-      expected: Only HFP-owned data is discarded; unrelated Hermes data and pairing remain. The recorded installation is accepted by setup/update.py --check, and daemon and gateway load the matching tested build with feature limitations reported accurately. Source tests alone do not satisfy this rollout check.
-      verification: deployment
       status: pending
       evidence: []
     implementation_refs: []

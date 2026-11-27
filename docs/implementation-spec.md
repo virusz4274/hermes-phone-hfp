@@ -25,9 +25,9 @@ Keep completed checks covered by regression tests without listing them as new wo
 
 Deployment, physical calls, provider behavior and audio investigations have
 separate items. Historical scoped deployments do not verify the current build.
-INSTALL-01 remains the current host's authorized HFP reset and fresh installation; DEPLOY-01 covers
-the later final implementation rollout. COMPAT-02 remains deferred until the
-other compatibility and installation work is finished.
+INSTALL-01 records the verified HFP reset and fresh software installation on this
+host, with phone/provider configuration still incomplete. DEPLOY-01 covers the
+later final implementation rollout. COMPAT-02 remains explicitly deferred.
 
 This scope adds no second scheduler, notes store, general database tool for Gemini,
 calendar/contact service, dashboard or identity challenge. Hermes owns schedules,
@@ -112,12 +112,14 @@ those distinctions instead of claiming a partial feature is fully finished.
   existing authentication. No raw audio retention or live provider probe is
   enabled merely to implement diagnostics.
 
-## Completed reliability contract
+## Completed reliability and installation contract
 
 These items are complete in source with focused tests and a 1134-test full-suite
 pass on 2026-11-27. The [archive](implementation-completed.yaml) records exact
-commands and working-tree scope. This evidence does not complete installation, final integrated acceptance,
-provider checks or live calls. Earlier passed checks remain regression obligations.
+commands and working-tree scope. Source evidence alone does not complete
+installation, final integrated acceptance, provider checks or live calls.
+INSTALL-01 has separate observed software-rollout evidence below. Earlier passed
+checks remain regression obligations.
 
 ### QOL-01
 
@@ -156,6 +158,23 @@ execution identity are rechecked before committing a late acceptance. The
 correction-only fallback after a native 409 retains the label without replaying original work or changing the
 immutable creation fingerprint. Synthetic supported contexts verify this behavior;
 COMPAT-02 and spoken/live consistency remain separate.
+
+### INSTALL-01
+
+**Authorized reset and fresh matched installation.** Software installation was
+verified on 2026-11-27; see the [rollout report](reliability-installation-2026-11-27.md).
+The HFP-only reset removed five recorded phone session roots and old HFP data
+without migration or restoration. Unrelated Hermes sessions/settings/provider
+credentials and Bluetooth pairing were preserved. A matched `0.1.1rc2` daemon
+and portable plugin from clean source `22f2e40` are installed; all 56 Python
+modules and the daemon wheel match the frozen build. Update checks, daemon
+liveness and authenticated native API/bridge checks passed with both services active.
+
+Phone address, handset self-number, Gemini API key and caller routes remain
+intentionally unconfigured. Empty routes/default grants admit no incoming calls.
+Phone/provider readiness and live calls were not verified. Identity-dependent
+execution remains unavailable under COMPAT-02. This scoped software acceptance
+does not complete VERIFY-01, DEPLOY-01 or any LIVE item.
 
 ## Implementation requirements
 
@@ -360,27 +379,15 @@ Update usage/configuration, data handling, compatibility, and upgrade docs for
 new behavior. Test migrations preserve existing notes, call IDs, and task links.
 Public installation docs must not imply the live matrix was completed by CI.
 
-### INSTALL-01
-
-**Authorized reset and fresh matched installation.** This host rollout remains
-pending until observed. Preview and apply `setup/reset.py` to discard HFP-owned
-configuration, credentials, caller data and native work, then install a fresh
-matched daemon/plugin pair using the recorded wheel/symlink layout. Old HFP data
-is not migrated or restored. Refuse active/unresolved work and ambiguous ownership;
-use native cleanup guards. Preserve unrelated Hermes data, provider credentials,
-profiles and jobs, Bluetooth pairing and shared packages. Leave services stopped
-until fresh routes and credentials are configured, then verify authenticated
-readiness and loaded-code identity. Source/reset tests do not complete this
-deployment check or authorize live calls.
-
 ### DEPLOY-01
 
 **Coordinated deployment acceptance.** External step: once explicitly authorized,
 settle active calls/tasks, back up linked stores, update daemon and plugin together,
 restart affected services, validate routes/readiness, and verify running identities.
 Complete DEPLOY-01-A4 for the final verified implementation. The earlier scoped
-A1–A3 deployment checks are archived, and INSTALL-01 separately tracks this host's
-authorized reset and fresh installation. Record installed revisions and rollback references. Do not repair old task records
+A1–A3 deployment checks and INSTALL-01's scoped software installation are archived;
+they do not satisfy this future final-scope rollout. Record installed revisions
+and rollback references. Do not repair old task records
 without a specific authorized data-repair request. Use the existing manual
 maintenance procedures rather than inventing an automatic updater.
 

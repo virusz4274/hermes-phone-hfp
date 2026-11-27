@@ -393,6 +393,86 @@ items:
   completion_note: The remaining corrected-label gap is complete. Earlier request/context separation and
     task-lifetime checks remain in completed_acceptance. This does not enable identity-dependent execution
     while COMPAT-02 is pending.
+- id: INSTALL-01
+  title: Reset HFP data and install a fresh matched daemon and plugin
+  kind: deployment
+  priority: 2
+  depends_on:
+  - COMPAT-01
+  status: done
+  spec_ref: docs/implementation-spec.md#install-01
+  source_refs: []
+  entry_points:
+  - setup/reset.py
+  - setup/install.sh
+  - setup/update.py
+  - setup/install_hermes.py
+  requirements:
+  - Use the explicitly authorized HFP-only destructive reset and fresh installation; discard old HFP configuration,
+    credentials, caller data and owned native work without migration or restoration.
+  - Preserve unrelated Hermes settings, provider credentials, profiles, jobs and history, Bluetooth pairing
+    and shared host packages.
+  - Install and verify a matched daemon and PM-published portable plugin using the recorded wheel/symlink
+    layout.
+  - Preview ownership, refuse active or unresolved work, use native cleanup guards and leave services
+    stopped until fresh configuration is ready; record loaded-code identity separately from source verification.
+  acceptance:
+  - id: INSTALL-01-A1
+    scenario: Preview and apply the authorized HFP reset on the existing host, install and configure a
+      fresh matched pair, and run authenticated readiness checks.
+    expected: Only HFP-owned data is discarded; unrelated Hermes data and pairing remain. The recorded
+      installation is accepted by setup/update.py --check, and daemon and gateway load the matching tested
+      build with feature limitations reported accurately. Source tests alone do not satisfy this rollout
+      check.
+    verification: deployment
+    status: passed
+    evidence:
+    - command_or_procedure: Run the explicitly authorized setup/reset.py preview/apply, then the combined
+        daemon/Gemini and managed-plugin installer. Compare exact HFP ownership, shared configuration/environment
+        and paired-device inventories before and after reset.
+      result: Five recorded HFP session roots were removed (29 to 24); all unrelated sessions remained.
+        Shared Hermes settings, non-HFP provider environment content and Bluetooth paired inventory hashes
+        were unchanged. Fresh HFP tables contain zero rows and zero caller/default grants. New daemon-control
+        and bridge secrets were generated; the shared Hermes API key was reused unchanged.
+      tested_revision: Installed clean source 22f2e404260929c7cb00bd35b010f058066dd107, hfp-mcp 0.1.1rc2,
+        Hermes c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0; observed rollout on 2026-11-27.
+      references:
+      - docs/reliability-installation-2026-11-27.md
+      - setup/reset.py
+      - setup/install.sh
+      - scripts/check_reset.py
+      - tests/test_reset.py
+    - command_or_procedure: Run setup/update.py --check, daemon /healthz, authenticated native Runs and
+        /v1/hfp/capabilities reads; compare installed source-module and wheel hashes with the frozen build.
+      result: Matched daemon Python 3.13.5 and portable managed Python 3.14.9 installations passed. Both
+        user services are active; update layout/dependency checks and authenticated bridge checks passed.
+        All 56 Python modules match source, staged plugin and both installed packages. Daemon wheel SHA-256
+        647ab361e919f4bfc12ec3a68624c4ac45069ace3aba01ad9c1cbc9f0d6863b8 matches the independently built
+        wheel. Phone/provider readiness remains incomplete until normal configuration; no live calls were
+        made.
+      tested_revision: Installed clean source 22f2e404260929c7cb00bd35b010f058066dd107; loaded wheel/plugin
+        hfp-mcp 0.1.1rc2. Subsequent rollout-report and planning updates are documentation only.
+      references:
+      - docs/reliability-installation-2026-11-27.md
+      - setup/update.py
+      - scripts/check_hermes.py
+      - tests/test_combined_install.py
+  implementation_refs:
+  - docs/reliability-installation-2026-11-27.md
+  - docs/maintenance.md
+  - scripts/check_reset.py
+  - scripts/check_hermes.py
+  blocker: null
+  completed_on: '2026-11-27'
+  completion_note: Software installation acceptance is complete on the authorized reset/fresh-install
+    scope. Calling remains unconfigured and untested; this does not complete VERIFY-01, DEPLOY-01, LIVE
+    acceptance or COMPAT-02.
+  limitations:
+  - Phone address, handset self-number, Gemini API key and caller routes are intentionally unconfigured;
+    zero routes and no default grant do not admit incoming calls.
+  - Exact admitted-run identity remains unavailable. Conversation sessions are available, while parallel
+    phone tasks, in-call delegation and automatic agent follow-up decisions remain unavailable.
+  - No live call, real message, provider admission or restoration of discarded HFP data was performed.
 completed_acceptance:
 - item_id: TASK-01
   title: Native call rescheduling

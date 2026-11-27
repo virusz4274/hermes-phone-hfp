@@ -19,6 +19,12 @@ The phone plugin's base package does not require the MCP SDK, uvicorn, or native
 D-Bus/GLib bindings. This avoids replacing Hermes's own MCP dependency. Install
 `hfp-mcp[daemon]` in the Bluetooth daemon's separate environment.
 
+The [2026-11-27 reliability and installation report](reliability-installation-2026-11-27.md)
+records a fresh matched `0.1.1rc2` daemon/plugin installation, source hashes and
+authenticated bridge checks on this target. Phone selection, Gemini credentials
+and caller routes remain unconfigured after the authorized reset; no live calling
+or provider-quality acceptance is implied.
+
 The fresh installer creates `.venv-<id>` directories and selects one through
 `.venv`. Legacy real-directory venvs require a clean reinstall. The updater's
 `--check` validates the recorded Python and application dependencies without

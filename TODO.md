@@ -10,6 +10,10 @@ The completed configuration, native-job verification, failed-reschedule receipt
 and corrected-task-label fixes are archived with source-test evidence. Installation
 and live acceptance remain separate.
 
+The authorized HFP reset and fresh software installation are also verified in the
+[installation report](docs/reliability-installation-2026-11-27.md). Phone, Gemini
+and caller-route configuration and live acceptance remain outstanding.
+
 ## Remaining feature integration
 
 - [ ] [QOL-02](docs/implementation-spec.md#qol-02) — Add concise operational CLI
@@ -44,10 +48,6 @@ and live acceptance remain separate.
 - [ ] [VERIFY-01](docs/implementation-spec.md#verify-01) — Run final integrated
   office, isolation, migration, package and documentation acceptance after its
   unfinished dependencies are ready.
-- [ ] [INSTALL-01](docs/implementation-spec.md#install-01) — Apply the authorized
-  HFP-only destructive reset, install a fresh matched daemon/plugin pair and
-  verify loaded code. Preserve unrelated Hermes data and Bluetooth pairing;
-  discard old HFP data without migration or restoration.
 - [ ] [DEPLOY-01](docs/implementation-spec.md#deploy-01) — Verify final implementation
   rollout after VERIFY-01; historical deployments do not verify current changes.
 - [ ] [LIVE-01](docs/implementation-spec.md#live-01),
@@ -69,7 +69,7 @@ future extensions; current feature availability is in
 ## Deferred run identity
 
 - [ ] **COMPAT-02** — Revisit exact admitted-run identity after the remaining
-  installation work. Keep dependent execution unavailable until native-path
+  implementation work. Keep dependent execution unavailable until native-path
   authority and revocation checks pass. Never substitute provider request IDs,
   conversation routes, latest-run lookup or session prefixes as authority.
 
