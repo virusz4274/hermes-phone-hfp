@@ -301,6 +301,46 @@ def test_reset_restores_audio_before_native_or_data_cleanup(deployment):
         assert db.execute("SELECT id FROM sessions").fetchall() == [("unrelated-root",)]
 
 
+def test_reset_keep_config_wipes_owned_data_and_keeps_settings_exactly(deployment):
+    site = deployment
+    protected = [site.user / ".config/hfp-mcp.env", site.user / ".config/hfp-mcp/config.yaml",
+                 site.home / ".env", site.user / "state/hfp-mcp/control.token"]
+    original = {path: (path.read_bytes(), reset.identity(path)) for path in protected}
+    result = lifecycle.perform(site.repo, "reset", keep_config=True)
+    assert result["keep_config"] is True and result["mode"] == "not-installed"
+    assert {path: (path.read_bytes(), reset.identity(path)) for path in protected} == original
+    assert not site.caller.exists() and not site.calls.exists() and not (site.repo / ".venv").exists()
+    assert site.jobs() == [{"id": "unrelated-job", "script": "unrelated.py", "no_agent": True, "state": "scheduled"}]
+    assert not (site.home / "plugins/hfp-phone").exists()
+    assert not (site.host / host_lifecycle.FILES["wireplumber05"]).exists()
+    assert management.read_state()["mode"] == "not-installed"
+
+
+@pytest.mark.parametrize("original_keep", [False, True])
+def test_reset_retry_requires_original_keep_config_choice_before_preview_or_apply(deployment, original_keep):
+    site = deployment
+    site.failure["host"] = "release"
+    with pytest.raises(ValueError, match="host ownership"):
+        lifecycle.perform(site.repo, "reset", keep_config=original_keep)
+    state = management.read_state()
+    assert state["operation"]["keep_config"] is original_keep
+    original = management.state_path().read_bytes()
+    events = list(site.events)
+    for preview in (False, True):
+        with pytest.raises(ValueError, match="same --keep-config"):
+            lifecycle.perform(site.repo, "reset", check=preview, keep_config=not original_keep)
+    assert management.state_path().read_bytes() == original and site.events == events
+    site.failure["host"] = None
+    lifecycle.perform(site.repo, "reset", keep_config=original_keep)
+    assert management.read_state()["mode"] == "not-installed"
+
+
+def test_keep_config_cannot_be_applied_to_other_lifecycle_operations(deployment):
+    with pytest.raises(ValueError, match="only for reset"):
+        lifecycle.perform(deployment.repo, "uninstall", purge=True, keep_config=True)
+    assert deployment.events == []
+
+
 def test_failed_host_reset_does_not_delete_ledgers_or_plugin(deployment):
     deployment.failure["host"] = "release"
     with pytest.raises(ValueError, match="host ownership"):

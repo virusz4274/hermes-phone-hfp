@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -67,6 +69,24 @@ def test_fresh_environment_stays_canonical_when_installer_runs_again():
     assert rerendered == content
     for obsolete in ("HFP_PHONE_MCP_TOKEN", "HFP_PHONE_MCP_URL", "HFP_PHONE_STATUS_URL"):
         assert obsolete not in rerendered
+
+
+def test_preserved_environment_can_sync_token_without_migration(tmp_path):
+    environment = tmp_path / "service.env"
+    token = "synthetic-token-" + "x" * 40
+    original = '# Operator formatting\nHFP_MCP_BEARER_TOKEN="' + token + '"\nHFP_PHONE_DEFAULT_ADDRESS=leave-untouched\n'
+    environment.write_text(original)
+    environment.chmod(0o600)
+    before = (environment.read_bytes(), environment.stat().st_ino, environment.stat().st_mtime_ns)
+    output = tmp_path / "state/control.token"
+    result = subprocess.run([sys.executable, "-B", str(_HELPER_PATH), "--migrate-env", str(environment),
+                             "--preserve-env", "--sync-token-file", str(output)],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert not result.stdout and token not in result.stderr
+    assert (environment.read_bytes(), environment.stat().st_ino, environment.stat().st_mtime_ns) == before
+    assert output.read_text() == token + "\n"
+    assert output.stat().st_mode & 0o777 == 0o600
 
 
 def test_unversioned_environment_does_not_gain_obsolete_settings():

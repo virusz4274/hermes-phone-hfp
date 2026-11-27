@@ -175,7 +175,33 @@ def add_path(plan, path, *, link=False):
         plan["paths"].append({"path": str(path), "identity": identity(path), "link": link})
 
 
-def discover(repo, home):
+def _state_children(plan):
+    """Inventory the contents to discard, retaining only the control credential."""
+    retained = plan["retained_state"]
+    state = safe_path(retained["path"])
+    current, expected = identity(state), retained["identity"]
+    if (current is None) != (expected is None) or (current is not None and current[:3] != expected[:3]):
+        raise ValueError("HFP state directory changed during reset; rerun preview")
+    if current is None:
+        return
+    if not state.is_dir():
+        raise ValueError("HFP state must be a dedicated directory")
+    plan["paths"] = [item for item in plan["paths"] if not item.get("state_child")]
+    for child in sorted(state.iterdir()):
+        if child.name == "control.token":
+            safe_path(child)
+            if not child.is_file():
+                raise ValueError("The retained control token must be a regular file")
+            if str(child) not in plan["preserved"]:
+                plan["preserved"].append(str(child))
+        else:
+            count = len(plan["paths"])
+            add_path(plan, child, link=child.is_symlink())
+            if len(plan["paths"]) > count:
+                plan["paths"][-1]["state_child"] = True
+
+
+def discover(repo, home, *, keep_config=False):
     repo = safe_path(repo)
     home = safe_path(home) if home is not None else None
     if not (repo / "pyproject.toml").is_file() or 'name = "hfp-mcp"' not in (repo / "pyproject.toml").read_text():
@@ -185,7 +211,8 @@ def discover(repo, home):
     config_root = Path.home() / ".config"
     state_root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     runtime_root = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-    plan = {"repo": str(repo), "home": str(home) if home is not None else None, "profiles": [], "paths": [], "env_files": []}
+    plan = {"repo": str(repo), "home": str(home) if home is not None else None, "profiles": [],
+            "paths": [], "env_files": [], "keep_config": keep_config, "preserved": []}
     homes = [home] if home is not None else []
     if home is not None and (home / "profiles").exists():
         safe_path(home / "profiles")
@@ -232,8 +259,22 @@ def discover(repo, home):
     for info in plan["profiles"]:
         info["allowed_state"] = {key: str(value) for key, value in allowed.items()}
         info["routing_path"] = str(expected_config)
-    for path in (config_root / "hfp-mcp", service_env, state_root / "hfp-mcp", runtime_root / "hfp-mcp"):
-        add_path(plan, path)
+    if keep_config:
+        # Configuration may contain operator-supplied credential files as well
+        # as routing. Keep that dedicated tree, but discard the known retained
+        # profile snapshots created by a previous uninstall.
+        for path in (config_root / "hfp-mcp", service_env):
+            safe_path(path)
+            if path.exists():
+                plan["preserved"].append(str(path))
+        add_path(plan, config_root / "hfp-mcp/retained-profiles")
+        state = safe_path(state_root / "hfp-mcp")
+        plan["retained_state"] = {"path": str(state), "identity": identity(state)}
+        _state_children(plan)
+        add_path(plan, runtime_root / "hfp-mcp")
+    else:
+        for path in (config_root / "hfp-mcp", service_env, state_root / "hfp-mcp", runtime_root / "hfp-mcp"):
+            add_path(plan, path)
     unit = config_root / "systemd/user/hfp-mcp.service"
     plan["unit"] = str(unit)
     if unit.exists():
@@ -585,8 +626,8 @@ def remove_path(item):
         path.unlink()
 
 
-def perform_reset(repo, home, launcher, *, apply=False, _lock_held=False, _before_cleanup=None):
-    plan = discover(repo, home)
+def perform_reset(repo, home, launcher, *, apply=False, keep_config=False, _lock_held=False, _before_cleanup=None):
+    plan = discover(repo, home, keep_config=keep_config)
     for i, info in enumerate(plan["profiles"]):
         plan["profiles"][i] = managed(launcher, info["home"], "inventory", info)
     if any(info["active"] for info in plan["profiles"]):
@@ -599,15 +640,22 @@ def perform_reset(repo, home, launcher, *, apply=False, _lock_held=False, _befor
     print("HFP reset APPLY" if apply else "HFP reset PREVIEW (no HFP data or service changes)", flush=True)
     for item in plan["paths"]:
         print("Remove:", item["path"], flush=True)
+    for path in plan["preserved"]:
+        print("Keep:", path, flush=True)
     for info in plan["profiles"]:
         print(f"Profile: {info['home']}; {len(info['jobs'])} native jobs; {len(info['sessions'])} recorded session roots; "
               f"{len(info['script_paths'])} generated scripts; plugins: {', '.join(info['plugins']) or 'none'}", flush=True)
-    print("Remove HFP-only assignments/registrations; preserve shared Hermes data and Bluetooth pairing.", flush=True)
+    print(("Keep existing environment, routing and credentials; remove HFP history/state and registrations."
+           if keep_config else "Remove HFP-only assignments/registrations; preserve shared Hermes data and Bluetooth pairing."), flush=True)
     if not apply:
         print("Run again with --apply to permanently discard these HFP files and records.")
         return plan
     with nullcontext() if _lock_held else runtime.update_lock(Path(repo)):
         for item in plan["paths"]:
+            if item.get("state_child"):
+                # SQLite may checkpoint or remove sidecars at daemon shutdown.
+                # Reinventory only this proven dedicated directory once stopped.
+                continue
             safe_path(item["path"], allow_link=item["link"])
             current, expected = identity(Path(item["path"])), item["identity"]
             if current is None or (current[:3] != expected[:3] if stat.S_ISDIR(expected[2]) else current != expected):
@@ -624,6 +672,8 @@ def perform_reset(repo, home, launcher, *, apply=False, _lock_held=False, _befor
         if runtime.service_state(runtime.DAEMON_UNIT):
             raise ValueError("HFP service is still running; cleanup refused")
         daemon_absent(plan["daemon_values"])
+        if keep_config:
+            _state_children(plan)
         if _before_cleanup is not None:
             _before_cleanup()
         # Repeat ledger discovery after shutdown to catch last-moment admissions.
@@ -639,7 +689,8 @@ def perform_reset(repo, home, launcher, *, apply=False, _lock_held=False, _befor
             path = Path(item["path"])
             if identity(path) != item["identity"]:
                 raise ValueError("Shared environment changed; HFP ledgers retained; rerun reset")
-            strip_env(path)
+            if not keep_config:
+                strip_env(path)
         # Keep ownership ledgers until native cleanup/plugin removal have all succeeded.
         for item in plan["paths"]:
             remove_path(item)
@@ -655,6 +706,7 @@ def main(argv=None):
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check", action="store_true", help="Preview only (the default)")
     action.add_argument("--apply", action="store_true", help="Permanently discard HFP-owned data and installation")
+    parser.add_argument("--keep-config", action="store_true", help="Preserve existing environment, routing and credentials")
     parser.add_argument("--managed-action", choices=["inventory", "cleanup", "remove-plugins"], help=argparse.SUPPRESS)
     parser.add_argument("--payload", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -668,7 +720,8 @@ def main(argv=None):
             parser.error("Run reset as the service user, without sudo")
         repo = Path(__file__).resolve().parents[1]
         from setup.lifecycle import perform
-        perform(repo, "reset", check=not args.apply, home=args.hermes_home, launcher=args.hermes)
+        perform(repo, "reset", check=not args.apply, keep_config=args.keep_config,
+                home=args.hermes_home, launcher=args.hermes)
     except ValueError as exc:
         parser.exit(1, f"Reset refused: {exc}. No automatic rollback/replay was attempted.\n")
     except (OSError, KeyError, TypeError, SyntaxError, sqlite3.Error, subprocess.SubprocessError):

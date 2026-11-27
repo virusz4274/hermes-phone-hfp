@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 WITH_GEMINI=false
 CHECK_ONLY=false
+KEEP_CONFIG=false
 DAEMON_PYTHON=/usr/bin/python3
 PLUGIN_HOME=""
 HERMES_LAUNCHER=hermes
@@ -11,10 +12,11 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --with-gemini) WITH_GEMINI=true ;;
         --check) CHECK_ONLY=true ;;
+        --keep-config) KEEP_CONFIG=true ;;
         --python) DAEMON_PYTHON="${2:?--python requires an interpreter path}"; shift ;;
         --hermes-home) PLUGIN_HOME="${2:?--hermes-home requires an existing home}"; shift ;;
         --hermes) HERMES_LAUNCHER="${2:?--hermes requires a launcher}"; shift ;;
-        *) echo "Usage: sudo bash setup/install.sh [--with-gemini] [--python PATH] [--hermes-home PATH] [--hermes PATH] [--check]" >&2; exit 2 ;;
+        *) echo "Usage: sudo bash setup/install.sh [--with-gemini] [--keep-config] [--python PATH] [--hermes-home PATH] [--hermes PATH] [--check]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -46,6 +48,10 @@ if [ -n "${HFP_MCP_MANAGEMENT_FILE:-}" ]; then
     USER_RUN+=("HFP_MCP_MANAGEMENT_FILE=$HFP_MCP_MANAGEMENT_FILE")
 fi
 HOST_ARGS=(--repo "$REPO_DIR" --user "$SERVICE_USER" --python "$DAEMON_PYTHON")
+if $KEEP_CONFIG; then
+    HOST_ARGS+=(--keep-config)
+    if [ -n "$PLUGIN_HOME" ]; then HOST_ARGS+=(--hermes-home "$PLUGIN_HOME"); fi
+fi
 
 echo "==> Checking host prerequisites before changes"
 python3 "$SCRIPT_DIR/host_config.py" "${HOST_ARGS[@]}"
@@ -88,13 +94,25 @@ on_install_failure() {
 }
 trap on_install_failure EXIT
 
-echo "==> Installing system dependencies"
-apt-get update -qq
-apt-get install -y \
+echo "==> Checking system dependencies"
+SYSTEM_PACKAGES=(
     bluez ffmpeg libsoxr-dev build-essential cmake pkg-config python3-dev python3-numpy \
     python3-dbus python3-gi python3-gi-cairo gir1.2-glib-2.0 \
     libdbus-1-dev libglib2.0-dev libbluetooth-dev libcairo2-dev \
     python3-pip python3-venv
+)
+MISSING_PACKAGES=()
+for package in "${SYSTEM_PACKAGES[@]}"; do
+    if [ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)" != installed ]; then
+        MISSING_PACKAGES+=("$package")
+    fi
+done
+if [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+    apt-get update -qq
+    apt-get install -y "${MISSING_PACKAGES[@]}"
+else
+    echo "    → Dependencies already installed; no package changes needed"
+fi
 
 echo "==> Granting the service account Bluetooth access"
 getent group bluetooth >/dev/null || groupadd --system bluetooth
@@ -128,7 +146,11 @@ sed "s#__REPO_DIR__#$REPO_DIR_ESCAPED#g" "$SCRIPT_DIR/hfp-mcp.service" \
 chown "$SERVICE_USER:$SERVICE_GROUP" "$USER_SYSTEMD_DIR/hfp-mcp.service"
 chmod 644 "$USER_SYSTEMD_DIR/hfp-mcp.service"
 
-if [ -f "$USER_ENV_FILE" ]; then
+if ${KEEP_CONFIG:-false}; then
+    "$REPO_DIR/.venv/bin/python" "$SCRIPT_DIR/render_hfp_env.py" \
+        --migrate-env "$USER_ENV_FILE" --preserve-env \
+        --sync-token-file "$USER_STATE_DIR/control.token"
+elif [ -f "$USER_ENV_FILE" ]; then
     "$REPO_DIR/.venv/bin/python" "$SCRIPT_DIR/render_hfp_env.py" \
         --migrate-env "$USER_ENV_FILE" \
         --sync-token-file "$USER_STATE_DIR/control.token"
@@ -145,13 +167,15 @@ chmod 600 "$USER_STATE_DIR/control.token"
 
 # The launcher, daemon and local Hermes profiles must consult one admission gate,
 # including installations invoked with a non-default XDG state directory.
-"${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" sync --repo "$REPO_DIR"
+if ! ${KEEP_CONFIG:-false}; then
+    "${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" sync --repo "$REPO_DIR"
+fi
 
 # Safely adopt an existing phone only when there is exactly one paired HFP AG.
 CONFIGURED_PHONE="$(runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" \
     "$REPO_DIR/.venv/bin/python" -c \
     'from hfp_mcp.settings import RuntimeConfig; print(RuntimeConfig.load().device_address or "")')"
-if [ -z "$CONFIGURED_PHONE" ]; then
+if ! ${KEEP_CONFIG:-false} && [ -z "$CONFIGURED_PHONE" ]; then
     HFP_CANDIDATES=()
     while read -r _device address _name; do
         [ -n "${address:-}" ] || continue
@@ -177,10 +201,12 @@ if [ -n "$CONFIGURED_PHONE" ]; then
         echo "ERROR: could not trust configured HFP phone $CONFIGURED_PHONE" >&2
         exit 1
     fi
-    runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" \
-        "$REPO_DIR/.venv/bin/python" -c \
-        'import sys; from pathlib import Path; from hfp_mcp.enrollment import set_phone_in_service_env; set_phone_in_service_env(Path(sys.argv[1]), sys.argv[2])' \
-        "$USER_ENV_FILE" "$CONFIGURED_PHONE"
+    if ! ${KEEP_CONFIG:-false}; then
+        runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" \
+            "$REPO_DIR/.venv/bin/python" -c \
+            'import sys; from pathlib import Path; from hfp_mcp.enrollment import set_phone_in_service_env; set_phone_in_service_env(Path(sys.argv[1]), sys.argv[2])' \
+            "$USER_ENV_FILE" "$CONFIGURED_PHONE"
+    fi
     echo "    → Trusted and configured HFP phone: $CONFIGURED_PHONE"
 fi
 
@@ -200,9 +226,14 @@ if [ -n "$PLUGIN_HOME" ]; then
         "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" "$HERMES_LAUNCHER" gateway stop
     fi
     SERVICE_CUTOVER=true
-    "${USER_RUN[@]}" python3 "$SCRIPT_DIR/lifecycle.py" --restore-retained-env "$PLUGIN_HOME"
+    PLUGIN_ARGS=()
+    if ${KEEP_CONFIG:-false}; then
+        PLUGIN_ARGS+=(--keep-config)
+    else
+        "${USER_RUN[@]}" python3 "$SCRIPT_DIR/lifecycle.py" --restore-retained-env "$PLUGIN_HOME"
+    fi
     "${USER_RUN[@]}" python3 "$SCRIPT_DIR/install_hermes.py" --home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER" \
-        --daemon-record "$REPO_DIR/.venv/hfp-install.json"
+        --daemon-record "$REPO_DIR/.venv/hfp-install.json" "${PLUGIN_ARGS[@]}"
     # A clean Hermes home has no portable HFP dependencies until PM publishes
     # the plugin. Check compatibility only after its managed graph is ready.
     "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" python3 "$REPO_DIR/scripts/check_hermes.py" --hermes "$HERMES_LAUNCHER"

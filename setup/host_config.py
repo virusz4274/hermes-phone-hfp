@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 import pwd
+import shlex
 import shutil
 import stat
 import sys
@@ -33,7 +35,7 @@ def config_paths(home: Path) -> list[Path]:
     ]
 
 
-def preflight(repo: Path, user: str, python="/usr/bin/python3") -> list[Path]:
+def preflight(repo: Path, user: str, python="/usr/bin/python3", *, keep_config=False, hermes_home=None) -> list[Path]:
     probe_python(python)
     account = pwd.getpwnam(user)
     if account.pw_uid == 0:
@@ -87,6 +89,25 @@ def preflight(repo: Path, user: str, python="/usr/bin/python3") -> list[Path]:
     for path in paths:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"Configuration target must be a regular file: {path}")
+    if keep_config:
+        from setup.install_hermes import validate_preserved_config
+        env_path = Path(account.pw_dir) / ".config/hfp-mcp.env"
+        validate_preserved_config(hermes_home, service_env=env_path, expected_uid=account.pw_uid)
+        selected = os.environ.get("HFP_MCP_MANAGEMENT_FILE")
+        protected_envs = [env_path]
+        if hermes_home is not None:
+            protected_envs.append(Path(hermes_home).expanduser() / ".env")
+        for path in protected_envs:
+            # The validated files belong to the service user. This preflight
+            # runs as root, so do not use reset's current-user ownership guard.
+            pins = []
+            for line in path.read_text().splitlines():
+                key, separator, value = line.strip().removeprefix("export ").partition("=")
+                if separator and key.strip() == "HFP_MCP_MANAGEMENT_FILE":
+                    parsed = shlex.split(value, comments=True)
+                    pins.append(parsed[0] if len(parsed) == 1 else None)
+            if not selected or not pins or any(pin != selected for pin in pins):
+                raise ValueError("Preserved environments must already select this installation's management file")
     return paths
 
 
@@ -126,9 +147,12 @@ def main():
     parser.add_argument("--user", required=True)
     parser.add_argument("--backup-dir", type=Path)
     parser.add_argument("--python", default="/usr/bin/python3")
+    parser.add_argument("--keep-config", action="store_true")
+    parser.add_argument("--hermes-home", type=Path)
     args = parser.parse_args()
     try:
-        paths = preflight(args.repo.resolve(), args.user, args.python)
+        paths = preflight(args.repo.resolve(), args.user, args.python,
+                          keep_config=args.keep_config, hermes_home=args.hermes_home)
         if args.backup_dir:
             print(backup(paths, args.backup_dir))
         else:

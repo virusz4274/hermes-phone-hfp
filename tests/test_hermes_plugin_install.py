@@ -258,6 +258,149 @@ def test_path_setup_respects_custom_yaml_and_rejects_conflicting_paths(tmp_path)
     assert custom.read_bytes() == original
 
 
+@pytest.fixture
+def preserved_config(tmp_path):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: existing\n")
+    routing = tmp_path / "routing with spaces.yaml"
+    routing.write_text("# operator routing\nphone:\n  version: 1\n  numbers: {}\n")
+    service = tmp_path / ".config/hfp-mcp.env"
+    service.parent.mkdir()
+    service.write_bytes((
+        '# operator comment\r\nHFP_MCP_CONFIG="' + str(routing) + '" # keep\r\n'
+        'HFP_MCP_BEARER_TOKEN="' + 'c' * 40 + '"\r\n'
+    ).encode())
+    (home / ".env").write_text(
+        'API_SERVER_KEY="existing-secret"\n'
+        'export HFP_MCP_CONFIG="' + str(routing) + '"\n'
+        'HFP_PHONE_SELF_NUMBER=""\n'
+    )
+    service.chmod(0o600)
+    (home / ".env").chmod(0o600)
+    return home, routing, service
+
+
+def test_keep_config_validation_preserves_existing_files_exactly(preserved_config):
+    home, routing, service = preserved_config
+    before = {p: (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
+              for p in (service, home / ".env", routing)}
+    assert installer.validate_preserved_config(home, phone_config=routing) == routing
+    assert installer.validate_preserved_config(service_env=service) == routing
+    assert all((p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns) == saved
+               for p, saved in before.items())
+
+
+@pytest.mark.parametrize("failure", [
+    "missing_service", "missing_hermes_env", "missing_routing", "missing_assignment",
+    "routing_conflict", "argument_conflict", "process_conflict", "duplicate_conflict",
+    "multiline", "relative_path", "insecure_env", "symlink_env",
+])
+def test_keep_config_refuses_ambiguous_or_missing_inputs_without_writes(
+    preserved_config, monkeypatch, tmp_path, failure,
+):
+    home, routing, service = preserved_config
+    options = {}
+    if failure == "missing_service":
+        service.unlink()
+    elif failure == "missing_hermes_env":
+        (home / ".env").unlink()
+    elif failure == "missing_routing":
+        routing.unlink()
+    elif failure == "missing_assignment":
+        service.write_text("HFP_MCP_PORT=8000\n")
+    elif failure == "routing_conflict":
+        (home / ".env").write_text(f'HFP_MCP_CONFIG="{tmp_path / "other.yaml"}"\n')
+    elif failure == "argument_conflict":
+        options["phone_config"] = tmp_path / "other.yaml"
+    elif failure == "process_conflict":
+        monkeypatch.setenv("HFP_MCP_CONFIG", str(tmp_path / "other.yaml"))
+    elif failure == "duplicate_conflict":
+        service.write_text(service.read_text() + f'HFP_MCP_CONFIG="{tmp_path / "other.yaml"}"\n')
+    elif failure == "multiline":
+        service.write_text(service.read_text() + 'HFP_GEMINI_API_KEY="unterminated\n')
+    elif failure == "relative_path":
+        service.write_text('HFP_MCP_CONFIG="relative.yaml"\n')
+    elif failure == "insecure_env":
+        service.chmod(0o644)
+    else:
+        original = tmp_path / "saved.env"
+        service.rename(original)
+        service.symlink_to(original)
+    before = {p: p.read_bytes() for p in (service, home / ".env", routing) if p.exists()}
+    with pytest.raises(ValueError, match="--keep-config"):
+        installer.validate_preserved_config(home, **options)
+    assert all(p.read_bytes() == content for p, content in before.items())
+    assert all(p.exists() == (p in before) for p in (service, home / ".env", routing))
+
+
+def test_keep_config_is_propagated_through_managed_launcher(preserved_config, monkeypatch):
+    home, routing, service = preserved_config
+    monkeypatch.setattr(sys, "argv", ["install_hermes.py", "--home", str(home), "--keep-config"])
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "hermes":
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps([
+                "/managed/python", "-I", "-c", "import sys, runpy", *command[5:],
+            ]))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    before = {p: p.read_bytes() for p in (service, home / ".env", routing)}
+    installer.main()
+    assert len(calls) == 2
+    assert "--keep-config" in calls[0] and "--keep-config" in calls[1]
+    assert all(p.read_bytes() == content for p, content in before.items())
+
+
+@pytest.mark.parametrize("publish_fails", [False, True])
+def test_managed_keep_config_never_rewrites_or_seeds_protected_inputs(
+    preserved_config, monkeypatch, publish_fails,
+):
+    home, routing, service = preserved_config
+    monkeypatch.setattr(sys, "argv", [
+        "install_hermes.py", "--home", str(home), "--managed-child", "--keep-config",
+    ])
+    monkeypatch.setitem(sys.modules, "pm", SimpleNamespace(sync_venv=lambda **_: None))
+    monkeypatch.setitem(sys.modules, "pm.plugin_inputs", SimpleNamespace(Selection=object, StagedUpdate=object))
+    calls = []
+
+    def publish(*args, **kwargs):
+        calls.append(args[0])
+        if publish_fails:
+            raise RuntimeError("dependency admission failed")
+        return home / "plugins/hfp-phone"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("--keep-config must never call configure_phone")
+
+    monkeypatch.setattr(installer, "install_plugin", publish)
+    monkeypatch.setattr(installer, "configure_phone", forbidden)
+    before = {p: (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
+              for p in (service, home / ".env", routing)}
+    if publish_fails:
+        with pytest.raises(RuntimeError, match="dependency admission failed"):
+            installer.main()
+    else:
+        installer.main()
+    assert calls == [home]
+    assert all((p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns) == saved
+               for p, saved in before.items())
+
+
+def test_keep_config_invalid_inputs_refuse_before_managed_bootstrap(preserved_config, monkeypatch):
+    home, _, service = preserved_config
+    service.unlink()
+    monkeypatch.setattr(sys, "argv", ["install_hermes.py", "--home", str(home), "--keep-config"])
+    monkeypatch.setattr(installer, "managed_script_command", lambda *args, **kwargs:
+        pytest.fail("invalid preserved configuration must fail before managed bootstrap"))
+    with pytest.raises(SystemExit) as error:
+        installer.main()
+    assert error.value.code == 2
+
+
 def test_portable_snapshot_freezes_matching_versions_without_building(tmp_path, source):
     staged = tmp_path / "portable"
     expected = installer.validate_source(source.parent, None)

@@ -226,3 +226,38 @@ def test_host_preflight_requires_rolling_metadata_hook_before_changes(monkeypatc
     with pytest.raises(ValueError, match="hatch_hooks.py"):
         module.preflight(tmp_path, "test")
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize('case', ['valid', 'daemon-pin', 'hermes-pin', 'missing-selected-pin'])
+def test_preserving_host_preflight_requires_shared_management_pin(monkeypatch, tmp_path, case):
+    from setup import install_hermes
+    module = host_module()
+    monkeypatch.setattr(module, 'probe_python', lambda _: None)
+    monkeypatch.setattr(module.pwd, 'getpwnam', lambda _: SimpleNamespace(pw_uid=1000, pw_dir=str(tmp_path)))
+    monkeypatch.setattr(module.Path, 'is_dir', lambda _: True)
+    monkeypatch.setattr(module.shutil, 'which', lambda _: '/bin/true')
+    monkeypatch.setattr(module, 'validate_fresh', lambda _: None)
+    monkeypatch.setattr(module, 'config_paths', lambda _: [])
+    monkeypatch.setattr(module.os, 'getuid', lambda: 0)
+    selected = str(tmp_path / 'management/state.json')
+    daemon = tmp_path / '.config/hfp-mcp.env'
+    hermes_home = tmp_path / 'hermes'
+    hermes = hermes_home / '.env'
+    for path, label in [(daemon, 'daemon-pin'), (hermes, 'hermes-pin')]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('HFP_MCP_MANAGEMENT_FILE=' + (selected if case != label else '/other/state.json') + '\n')
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (daemon, hermes)}
+    observed = []
+    monkeypatch.setattr(install_hermes, 'validate_preserved_config',
+        lambda home, **kwargs: observed.append((home, kwargs)))
+    if case == 'missing-selected-pin':
+        monkeypatch.delenv('HFP_MCP_MANAGEMENT_FILE', raising=False)
+    else:
+        monkeypatch.setenv('HFP_MCP_MANAGEMENT_FILE', selected)
+    if case == 'valid':
+        assert module.preflight(Path(__file__).parents[1], 'test', keep_config=True, hermes_home=hermes_home) == []
+    else:
+        with pytest.raises(ValueError, match='management file'):
+            module.preflight(Path(__file__).parents[1], 'test', keep_config=True, hermes_home=hermes_home)
+    assert observed == [(hermes_home, {'service_env': daemon, 'expected_uid': 1000})]
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (daemon, hermes)} == before

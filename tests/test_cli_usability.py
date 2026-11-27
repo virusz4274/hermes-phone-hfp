@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize(("arguments", "options"), [
     (["--help"], ["status", "install", "enable", "disable", "restart", "update", "reset", "uninstall", "doctor"]),
     (["doctor", "--help"], ["--json", "--offline", "--hermes-home"]),
-    (["install", "--help"], ["--with-gemini", "--python", "--hermes-home", "--hermes", "--check"]),
+    (["install", "--help"], ["--with-gemini", "--python", "--hermes-home", "--hermes", "--check", "--keep-config"]),
     (["update", "--help"], ["--check", "--no-pull", "--python"]),
-    (["reset", "--help"], ["--check", "--apply", "--hermes-home"]),
+    (["reset", "--help"], ["--check", "--apply", "--hermes-home", "--keep-config"]),
     (["uninstall", "--help"], ["--check", "--apply", "--purge"]),
     (["phone", "--help"], ["--human", "--json", "--request-id"]),
     (["enroll", "--help"], ["--timeout"]),
@@ -143,6 +143,28 @@ def test_public_cleanup_dispatch_stays_preview_without_explicit_apply(monkeypatc
     assert len(calls) == 1 and calls[0][0] == arguments[0]
     assert calls[0][1]["check"] is True
     assert calls[0][1]["purge"] == ("--purge" in arguments)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_public_reset_threads_keep_config_without_implicit_apply(monkeypatch, apply):
+    import setup
+    calls = []
+    fake = SimpleNamespace(perform=lambda repo, action, **kw: calls.append((action, kw)))
+    monkeypatch.setitem(sys.modules, "setup.lifecycle", fake)
+    monkeypatch.setattr(setup, "lifecycle", fake, raising=False)
+    monkeypatch.setattr(cli, "management_location", lambda *a: None)
+    assert cli.main(["reset", "--keep-config", *(["--apply"] if apply else [])]) == 0
+    assert calls[0][0] == "reset" and calls[0][1]["keep_config"] is True
+    assert calls[0][1]["check"] is not apply
+
+
+def test_reset_script_threads_keep_config_to_guarded_lifecycle(monkeypatch):
+    from setup import lifecycle, reset
+    calls = []
+    monkeypatch.setattr(lifecycle, "perform", lambda repo, action, **kw: calls.append((action, kw)))
+    reset.main(["--keep-config", "--check"])
+    assert calls[0][0] == "reset" and calls[0][1]["keep_config"] is True
+    assert calls[0][1]["check"] is True
 
 
 @pytest.mark.parametrize("exception", [KeyError("SECRET"), TypeError("SECRET"), AttributeError("SECRET")])

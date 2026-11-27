@@ -343,13 +343,15 @@ def test_update_retry_keeps_exact_native_pause_receipts(checkout):
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_public_install_holds_user_lock_for_entire_privileged_child(checkout, monkeypatch, failed):
+@pytest.mark.parametrize("keep_config", [False, True])
+def test_public_install_holds_user_lock_for_entire_privileged_child(checkout, monkeypatch, failed, keep_config):
     args = SimpleNamespace(python="/usr/bin/python3", with_gemini=False, hermes_home=None,
-                           hermes="hermes", check=False)
+                           hermes="hermes", check=False, keep_config=keep_config)
     seen = []
     def privileged_child(command, *, check):
         seen.append(command)
         assert command[0:3] == ["sudo", "--", "env"]
+        assert ("--keep-config" in command) is keep_config
         with pytest.raises(ValueError, match="Another installation"):
             with runtime.update_lock(checkout):
                 pytest.fail("second writer admitted while installer runs")

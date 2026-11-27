@@ -123,8 +123,9 @@ def installation_state(repo, home=None, launcher=None):
                   "hermes_launcher": str(selected_launcher)}
 
 
-def inventory(repo, state):
-    plan = reset.discover(repo, Path(state["hermes_home"]) if state["hermes_home"] is not None else None)
+def inventory(repo, state, *, keep_config=False):
+    plan = reset.discover(repo, Path(state["hermes_home"]) if state["hermes_home"] is not None else None,
+                          keep_config=keep_config)
     for index, info in enumerate(plan["profiles"]):
         plan["profiles"][index] = native_call(repo, info["home"], state["hermes_launcher"], "inventory", info)
     if any(info.get("active") for info in plan["profiles"]):
@@ -273,7 +274,9 @@ def _disable_recovery(state, plan):
                           "pause_prepared": prepared}
 
 
-def _validate_action(repo, state, action, *, purge=False):
+def _validate_action(repo, state, action, *, purge=False, keep_config=False):
+    if keep_config and action != "reset":
+        raise ValueError("--keep-config is supported only for reset")
     existing = state.get("operation") or {}
     if existing:
         operation_id = existing.get("id") if isinstance(existing, dict) else None
@@ -286,6 +289,8 @@ def _validate_action(repo, state, action, *, purge=False):
     _operation_allowed(state, action)
     if existing.get("action") == action and existing.get("purge", False) != purge:
         raise ValueError("Retry the unfinished operation with the same --purge choice")
+    if existing.get("action") == action and existing.get("keep_config", False) != keep_config:
+        raise ValueError("Retry the unfinished operation with the same --keep-config choice")
     if action in {"enable", "restart"}:
         if state["mode"] in {"not-installed", "uninstalled"}:
             raise ValueError("HFP is not installed; run hfp-mcp install first")
@@ -294,14 +299,14 @@ def _validate_action(repo, state, action, *, purge=False):
         raise ValueError("HFP is disabled; use hfp-mcp enable instead of restart")
 
 
-def perform(repo, action, *, check=False, purge=False, home=None, launcher=None):
+def perform(repo, action, *, check=False, purge=False, keep_config=False, home=None, launcher=None):
     if action not in {"enable", "disable", "restart", "reset", "uninstall"}:
         raise ValueError("Unsupported lifecycle command")
     if os.geteuid() == 0:
         raise ValueError("Run hfp-mcp as the service user; only fixed host changes use sudo")
     repo, state = installation_state(repo, home, launcher)
-    _validate_action(repo, state, action, purge=purge)
-    plan = inventory(repo, state)
+    _validate_action(repo, state, action, purge=purge, keep_config=keep_config)
+    plan = inventory(repo, state, keep_config=keep_config)
     if check:
         print(f"HFP {action} preview: {len(plan['profiles'])} local profile(s), "
               f"{sum(len(info['jobs']) for info in plan['profiles'])} owned native job(s).")
@@ -309,15 +314,17 @@ def perform(repo, action, *, check=False, purge=False, home=None, launcher=None)
             print("Cancel future phone work; " + ("delete saved HFP data." if purge else "keep saved HFP configuration, credentials and history."))
         if action in {"reset", "uninstall", "disable"}:
             print("Restore normal Bluetooth audio; preserve pairing and shared packages.")
-        return {"action": action, "preview": True, "profiles": len(plan["profiles"])}
+        if keep_config:
+            print("Keep existing environment, routing and credentials; delete HFP history/state and owned native work.")
+        return {"action": action, "preview": True, "profiles": len(plan["profiles"]), "keep_config": keep_config}
     with runtime.update_lock(repo):
         # An update may have completed while this command waited for its lock.
         repo, state = installation_state(repo, home, launcher)
-        _validate_action(repo, state, action, purge=purge)
+        _validate_action(repo, state, action, purge=purge, keep_config=keep_config)
         # Freeze admission only for the short state transition; durable closed
         # state then protects the long native/host operations without lock inheritance.
         with management.gate.exclusive_admission():
-            plan = inventory(repo, state)
+            plan = inventory(repo, state, keep_config=keep_config)
             if action == "disable":
                 _disable_recovery(state, plan)
             existing = state.get("operation") or {}
@@ -328,12 +335,14 @@ def perform(repo, action, *, check=False, purge=False, home=None, launcher=None)
                 interrupted, existing = existing, {}
             if not existing:
                 state["operation"] = {"id": uuid.uuid4().hex, "action": action, "phase": "closing",
-                                      "purge": purge, "previous_mode": state["mode"],
+                                      "purge": purge, "keep_config": keep_config, "previous_mode": state["mode"],
                                       "previous_gateways": [], "pause_prepared": []}
                 if interrupted:
                     state["operation"]["interrupted_operation"] = interrupted
             elif existing.get("purge", False) != purge:
                 raise ValueError("Retry the unfinished operation with the same --purge choice")
+            elif existing.get("keep_config", False) != keep_config:
+                raise ValueError("Retry the unfinished operation with the same --keep-config choice")
             state["admissions_closed"] = True
             management.write_state(state)
         op = state["operation"]
@@ -417,7 +426,7 @@ def perform(repo, action, *, check=False, purge=False, home=None, launcher=None)
                     release_audio(repo, "remove" if action == "uninstall" else "release")
                     _phase(state, "native-cleanup")
                 reset.perform_reset(repo, Path(state["hermes_home"]) if state["hermes_home"] is not None else None,
-                                    state["hermes_launcher"], apply=True,
+                                    state["hermes_launcher"], apply=True, keep_config=keep_config,
                                     _lock_held=True, _before_cleanup=before_cleanup)
             else:
                 _phase(state, "stopping")
@@ -444,7 +453,8 @@ def perform(repo, action, *, check=False, purge=False, home=None, launcher=None)
                         pass
             print("HFP reset complete; use hfp-mcp install to reinstall." if action == "reset" else
                   "HFP uninstalled; normal audio restored. " + ("Saved HFP data was purged." if purge else "Saved HFP data was retained."))
-            return {"mode": "not-installed" if action == "reset" else "uninstalled", "purged": action == "reset" or purge}
+            return {"mode": "not-installed" if action == "reset" else "uninstalled",
+                    "purged": action == "reset" or purge, "keep_config": keep_config}
         except BaseException:
             # If a resume response was lost after its atomic commit, never undo
             # already-enabled work or force-stop a potentially admitted call.

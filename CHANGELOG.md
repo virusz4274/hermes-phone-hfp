@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add `reset --keep-config` and `install --keep-config` for a clean reinstall
+  that preserves existing environment files, routing and credentials while
+  clearing HFP history, jobs, runtime state and installed components. Refuse
+  missing or inconsistent preserved configuration before installation changes.
+- Reuse already installed host dependencies instead of upgrading them during
+  a reinstall; install only missing system packages.
 - Recheck call identity before queued dial, answer and hangup commands reach
   RFCOMM. Keep outbound waits tied to their original call and preserve unrelated
   calls when a queued dial is rejected before sending.

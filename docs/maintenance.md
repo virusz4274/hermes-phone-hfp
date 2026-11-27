@@ -93,6 +93,16 @@ workflow state and owned native jobs/sessions. The management journal and launch
 remain so `hfp-mcp install` can reinstall. Legacy real-directory `.venv` layouts
 use this explicit reset/fresh-install path; no old data is migrated automatically.
 
+To clear HFP history and runtime state while reusing your setup, run
+`hfp-mcp reset --keep-config --check`, then repeat with `--apply`.
+This keeps the existing daemon/profile environment files byte-for-byte, the
+dedicated HFP configuration directory (routing and credential files), and
+`control.token`. It still deletes call/caller/workflow data, old profile backups,
+retained-profile snapshots, owned native jobs/sessions, plugins and daemon
+environments. Reinstall with `hfp-mcp install --keep-config` and the same Hermes
+home/Gemini options. An unfinished reset must be retried with the same
+`--keep-config` choice.
+
 Uninstall retires future actions and revokes their authority before removing the
 plugin. Its default retained data includes HFP configuration, credentials, caller
 notes and history. Profile HFP environment assignments are retained privately for

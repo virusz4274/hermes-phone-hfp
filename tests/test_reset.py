@@ -244,6 +244,110 @@ def test_apply_removes_exact_native_owners_before_plugin_and_preserves_shared_da
                    for event in native.events if event[0] == "run")
 
 
+def test_keep_config_reset_preserves_live_settings_and_credentials_but_clears_history(installation, native):
+    site = installation
+    settings = [site.user / ".config/hfp-mcp.env", site.home / ".env",
+                site.user / ".config/hfp-mcp/config.yaml", site.user / "state/hfp-mcp/control.token"]
+    credential = write(site.user / ".config/hfp-mcp/provider.key", "retained credential\n")
+    credential.chmod(0o600)
+    settings.append(credential)
+    original = {path: (path.read_bytes(), reset.identity(path)) for path in settings}
+    write(site.user / ".config/hfp-mcp/retained-profiles/old.json", "old retained environment backup")
+    write(site.user / "state/hfp-mcp/media/old.wav", "old call audio")
+    write(site.home / "hfp-phone-backups/old/private.txt", "old caller history")
+
+    plan = reset.perform_reset(site.repo, site.home, "hermes", apply=True, keep_config=True)
+
+    assert plan["keep_config"] is True
+    assert {path: (path.read_bytes(), reset.identity(path)) for path in settings} == original
+    assert sorted(path.name for path in (site.user / "state/hfp-mcp").iterdir()) == ["control.token"]
+    assert not (site.user / ".config/hfp-mcp/retained-profiles").exists()
+    assert not site.caller_path.exists() and not (site.home / "hfp-phone-backups").exists()
+    assert not site.old.exists() and not site.unit.exists()
+    assert not (site.home / "plugins/hfp-phone").exists()
+    assert set(native.records) == {"unrelated-root"}
+    assert [job["id"] for job in native.read_jobs()] == ["unrelated-job"]
+
+
+def test_keep_config_preview_is_read_only_and_does_not_retain_state_backups(installation, native, capsys):
+    site = installation
+    write(site.user / "state/hfp-mcp/backups/old.db", "old call data")
+    before = snapshot(site.user), snapshot(site.repo)
+    plan = reset.perform_reset(site.repo, site.home, "hermes", keep_config=True)
+    assert before == (snapshot(site.user), snapshot(site.repo))
+    paths = {item["path"] for item in plan["paths"]}
+    assert str(site.user / "state/hfp-mcp/backups") in paths
+    assert str(site.user / "state/hfp-mcp/control.token") not in paths
+    assert str(site.user / ".config/hfp-mcp") not in paths
+    assert str(site.user / ".config/hfp-mcp.env") not in paths
+    assert "Keep existing environment, routing and credentials" in capsys.readouterr().out
+
+
+def test_keep_config_state_child_symlink_is_removed_without_following_target(installation, native, tmp_path):
+    external = write(tmp_path / "unrelated-secret", "keep unrelated data")
+    link = installation.user / "state/hfp-mcp/old-link"
+    link.symlink_to(external)
+    reset.perform_reset(installation.repo, installation.home, "hermes", apply=True, keep_config=True)
+    assert not link.is_symlink() and external.read_text() == "keep unrelated data"
+
+
+def test_keep_config_refuses_symlinked_credential_before_mutation(installation, native, tmp_path):
+    token = installation.user / "state/hfp-mcp/control.token"
+    token.unlink()
+    external = write(tmp_path / "unrelated-secret", "keep unrelated data")
+    token.symlink_to(external)
+    before = snapshot(installation.user), snapshot(installation.repo)
+    with pytest.raises(ValueError, match="symlink"):
+        reset.perform_reset(installation.repo, installation.home, "hermes", apply=True, keep_config=True)
+    assert before == (snapshot(installation.user), snapshot(installation.repo))
+    assert native.events == [] and external.read_text() == "keep unrelated data"
+
+
+def test_keep_config_allows_sqlite_checkpoint_during_guarded_daemon_shutdown(installation, native, monkeypatch):
+    site = installation
+    path = site.user / "state/hfp-mcp/calls.db"
+    path.unlink()
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("CREATE TABLE example (private_data TEXT)")
+    db.execute("INSERT INTO example VALUES ('discard call data')")
+    db.commit()
+    initial = reset.identity(path)
+    service = reset.runtime.systemctl
+    checkpoints = []
+    def stop(action, unit):
+        service(action, unit)
+        if action == "stop":
+            db.close()
+            checkpoints.append(reset.identity(path) != initial)
+    monkeypatch.setattr(reset.runtime, "systemctl", stop)
+    native.control["daemon_active"] = True
+    try:
+        reset.perform_reset(site.repo, site.home, "hermes", apply=True, keep_config=True)
+        assert checkpoints == [True]
+        assert not path.exists() and not Path(str(path) + "-wal").exists()
+        assert (site.user / "state/hfp-mcp/control.token").read_text() == "discard-control-secret"
+    finally:
+        db.close()
+
+
+def test_keep_config_refuses_replaced_state_directory_after_shutdown(installation, native, monkeypatch):
+    site = installation
+    state = site.user / "state/hfp-mcp"
+    service = reset.runtime.systemctl
+    def replace(action, unit):
+        service(action, unit)
+        if action == "stop":
+            state.rename(state.with_name("saved-state"))
+            write(state / "unrelated.txt", "keep replacement data")
+    monkeypatch.setattr(reset.runtime, "systemctl", replace)
+    native.control["daemon_active"] = True
+    with pytest.raises(ValueError, match="state directory changed"):
+        reset.perform_reset(site.repo, site.home, "hermes", apply=True, keep_config=True)
+    assert (state / "unrelated.txt").read_text() == "keep replacement data"
+    assert not any(event[0] in {"remove-job", "remove-session", "remove-plugin"} for event in native.events)
+
+
 def test_apply_can_repeat_after_partial_native_cleanup(installation, native):
     site = installation
     native.control["guarded_session"] = "managed-root"

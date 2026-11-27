@@ -254,14 +254,18 @@ def main() -> None:
     parser.add_argument("--public-host", default="")
     parser.add_argument("--migrate-env", default="")
     parser.add_argument("--sync-token-file", default="")
+    parser.add_argument("--preserve-env", action="store_true", help="Read existing environment without migrating or rewriting it")
     args = parser.parse_args()
     public_host = args.public_host.strip() or detect_public_host()
     if args.migrate_env:
         env_path = Path(args.migrate_env)
-        migrate_env_file(env_path, public_host)
+        if not args.preserve_env:
+            migrate_env_file(env_path, public_host)
         if args.sync_token_file:
             sync_token_file(env_path, Path(args.sync_token_file))
     else:
+        if args.preserve_env:
+            parser.error("--preserve-env requires --migrate-env")
         if args.sync_token_file:
             parser.error("--sync-token-file requires --migrate-env")
         print(render_env(public_host), end="")

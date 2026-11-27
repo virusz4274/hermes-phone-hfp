@@ -9,6 +9,7 @@ import re
 import runpy
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -32,6 +33,80 @@ def managed_script_command(launcher, script: Path, arguments, *, env):
     # command-line interface accepts module names, not filesystem paths).
     command[3] += "; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
     return command
+
+
+def validate_preserved_config(home=None, *, phone_config=None, service_env=None,
+                              expected_uid=None):
+    """Validate an existing shared routing selection without changing any file.
+
+    The host preflight can call this stdlib-only helper before preparing a new
+    environment. Full routing/runtime validation belongs to that environment.
+    """
+    expected_uid = os.getuid() if expected_uid is None else expected_uid
+
+    def existing(path, *, private=False):
+        path = Path(os.path.abspath(Path(path).expanduser()))
+        if any(part.is_symlink() for part in (path, *path.parents)):
+            raise ValueError("--keep-config requires regular configuration paths without symlinks")
+        try:
+            info = path.stat()
+        except OSError:
+            raise ValueError("--keep-config requires existing readable configuration files") from None
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                or not info.st_mode & stat.S_IRUSR
+                or (private and stat.S_IMODE(info.st_mode) & 0o077)):
+            raise ValueError("--keep-config requires configuration owned by the service user and private environment files")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            raise ValueError("--keep-config requires readable UTF-8 configuration files") from None
+        return path, text
+
+    service_env = service_env or os.getenv("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")
+    files = [existing(service_env, private=True)]
+    if home is not None:
+        home = Path(home).expanduser()
+        existing(home / "config.yaml")
+        files.append(existing(home / ".env", private=True))
+
+    def selected_path(value):
+        if (not isinstance(value, (str, os.PathLike)) or not str(value)
+                or any(char in str(value) for char in ("\x00", "\n", "\r"))):
+            raise ValueError("--keep-config requires an explicit HFP_MCP_CONFIG path in each environment")
+        selected = Path(value).expanduser()
+        if not selected.is_absolute() or ".." in selected.parts:
+            raise ValueError("--keep-config requires absolute routing paths without traversal")
+        return selected
+
+    selections = []
+    for _, text in files:
+        values = {}
+        for line in text.splitlines():
+            key, sep, raw = line.strip().removeprefix("export ").partition("=")
+            key = key.strip()
+            if not key.startswith("HFP_"):
+                continue
+            if not sep or not re.fullmatch(r"HFP_[A-Za-z_0-9]+", key):
+                raise ValueError("--keep-config found an invalid HFP environment assignment")
+            try:
+                parsed = shlex.split(raw, comments=True)
+            except ValueError:
+                raise ValueError("--keep-config found an invalid or multiline HFP environment assignment") from None
+            if len(parsed) > 1:
+                raise ValueError("--keep-config found an invalid HFP environment assignment")
+            value = parsed[0] if parsed else ""
+            if key in values and values[key] != value:
+                raise ValueError("--keep-config found conflicting HFP environment assignments")
+            values[key] = value
+        selections.append(selected_path(values.get("HFP_MCP_CONFIG")))
+    if phone_config is not None:
+        selections.append(selected_path(phone_config))
+    if os.getenv("HFP_MCP_CONFIG") is not None:
+        selections.append(selected_path(os.environ["HFP_MCP_CONFIG"]))
+    if len(set(selections)) != 1:
+        raise ValueError("--keep-config found different routing paths; reconcile them before installation")
+    selected, _ = existing(selections[0])
+    return selected
 
 
 def configure_phone(home: Path, example: Path, *, phone_config=None, service_env=None):
@@ -369,6 +444,10 @@ def main():
     parser.add_argument("--managed-child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--daemon-record", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
+        "--keep-config", action="store_true",
+        help="Require existing consistent environment/routing files and leave their bytes unchanged",
+    )
+    parser.add_argument(
         "--phone-config",
         type=Path,
         help="Routing YAML path; defaults to an existing setting or ~/.config/hfp-mcp/config.yaml",
@@ -380,6 +459,12 @@ def main():
         parser.error("--home must name an existing Hermes profile")
     root = Path(__file__).resolve().parents[1]
     home = args.home.expanduser().resolve()
+    selected = None
+    if args.keep_config:
+        try:
+            selected = validate_preserved_config(home, phone_config=args.phone_config)
+        except ValueError as exc:
+            parser.error(str(exc))
     if not args.managed_child:
         launcher = str(Path(args.hermes).expanduser()) if "/" in args.hermes else args.hermes
         arguments = ["--managed-child", "--home", str(home)]
@@ -387,6 +472,8 @@ def main():
             arguments.extend(["--daemon-record", str(args.daemon_record.expanduser().resolve())])
         if args.phone_config:
             arguments.extend(["--phone-config", str(args.phone_config.expanduser().resolve())])
+        if args.keep_config:
+            arguments.append("--keep-config")
         env = {**os.environ, "HERMES_HOME": str(home)}
         try:
             command = managed_script_command(launcher, Path(__file__).resolve(), arguments, env=env)
@@ -400,7 +487,7 @@ def main():
     except ImportError as exc:
         parser.error(f"Managed Hermes with plugin publication support is required: {exc}")
     print(install_plugin(home, root / "hermes_phone_plugin", daemon_record=args.daemon_record))
-    print("Phone routing config:", configure_phone(
+    print("Phone routing config:", selected if args.keep_config else configure_phone(
         home, root / "setup/phone.example.yaml", phone_config=args.phone_config,
     ))
     print(

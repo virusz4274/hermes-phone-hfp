@@ -107,6 +107,8 @@ def install(repo, args):
     command = ["bash", str(repo / "setup/install.sh"), "--python", args.python]
     if args.with_gemini:
         command.append("--with-gemini")
+    if getattr(args, "keep_config", False):
+        command.append("--keep-config")
     if args.hermes_home is not None:
         launcher = shutil.which(str(Path(args.hermes).expanduser()))
         if not launcher:
@@ -187,6 +189,7 @@ def main(argv=None):
             lifecycle.perform(REPO, args.command,
                               check=(not args.apply if destructive else args.check),
                               purge=getattr(args, "purge", False),
+                              keep_config=getattr(args, "keep_config", False),
                               home=getattr(args, "hermes_home", None),
                               launcher=getattr(args, "hermes", None))
         else:

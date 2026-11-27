@@ -51,12 +51,14 @@ if mode == "python":
         if args[0] == "prepare":
             print(str(Path(os.environ["INSTALL_REPO"]) / ".venv-candidate"))
     elif name == "render_hfp_env.py":
+        record(["environment", "render", "--preserve-env" in args])
         if "--sync-token-file" in args:
             Path(args[args.index("--sync-token-file") + 1]).write_text("synthetic-token")
         else:
             print("# Synthetic service environment")
     elif name == "install_hermes.py":
         record(["plugin", "publish"])
+        record(["plugin", "keep-config", "--keep-config" in args])
         dependencies = Path(os.environ["INSTALL_DEPENDENCIES"])
         dependencies.mkdir()
         (dependencies / "phonenumbers.py").write_text("RESET_CHECK_DEPENDENCY = True\\n")
@@ -108,6 +110,7 @@ BACKUP_DIR="$USER_HOME/backup"
 PREPARE_ARGS=(prepare --repo "$REPO_DIR" --hermes-home "$PLUGIN_HOME")
 SERVICE_CUTOVER=false
 GATEWAY_WAS_ACTIVE=false
+KEEP_CONFIG="$INSTALL_KEEP_CONFIG"
 test_user_run() {
     if [ "${1:-}" = env ]; then
         shift
@@ -131,7 +134,15 @@ sleep() { :; }
 bluetoothctl() { :; }
 ''' + failure_handler + "trap on_install_failure EXIT\n" + fragment)
 
-    def run(*, gateway_active, check_fails):
+    def run(*, gateway_active, check_fails, keep_config=False):
+        protected = []
+        if keep_config:
+            for path, text in ((user_home / ".config/hfp-mcp.env", "# Keep daemon settings\nHFP_MCP_CONFIG=/configured/phone.yaml\n"),
+                               (hermes_home / ".env", "# Keep provider credentials\nHFP_HERMES_API_KEY=synthetic-secret\n")):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                path.chmod(0o600)
+                protected.append((path, path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns))
         env = {
             "PATH": os.defpath, "HOME": str(user_home), "PYTHONDONTWRITEBYTECODE": "1",
             "INSTALL_PYTHON": sys.executable, "INSTALL_DISPATCHER": str(dispatcher),
@@ -139,10 +150,13 @@ bluetoothctl() { :; }
             "INSTALL_HERMES_HOME": str(hermes_home), "INSTALL_DEPENDENCIES": str(dependencies),
             "INSTALL_SOURCE": str(source / "src"), "INSTALL_EVENTS": str(events),
             "INSTALL_GATEWAY_ACTIVE": str(int(gateway_active)), "INSTALL_CHECK_FAILS": str(int(check_fails)),
+            "INSTALL_KEEP_CONFIG": str(keep_config).lower(),
         }
         result = subprocess.run(["bash", str(harness)], cwd=tmp_path, env=env,
             capture_output=True, text=True, timeout=15)
         recorded = [json.loads(line) for line in events.read_text().splitlines()]
+        for path, contents, inode, mtime in protected:
+            assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == (contents, inode, mtime)
         return result, recorded
 
     return run
@@ -150,10 +164,16 @@ bluetoothctl() { :; }
 
 @pytest.mark.parametrize("gateway_active", [False, True])
 @pytest.mark.parametrize("check_fails", [False, True])
+@pytest.mark.parametrize("keep_config", [False, True])
 def test_clean_combined_install_publishes_dependencies_before_check_and_starts_only_on_success(
-    combined_install, gateway_active, check_fails,
+    combined_install, gateway_active, check_fails, keep_config,
 ):
-    result, events = combined_install(gateway_active=gateway_active, check_fails=check_fails)
+    result, events = combined_install(gateway_active=gateway_active, check_fails=check_fails, keep_config=keep_config)
+    assert ["environment", "render", keep_config] in events
+    assert ["plugin", "keep-config", keep_config] in events
+    if keep_config:
+        assert not any(event[:3] == ["management", "management.py", "sync"] for event in events)
+        assert not any(event[:3] == ["management", "lifecycle.py", "--restore-retained-env"] for event in events)
     assert events.index(["runtime", "prepare"]) < events.index(["plugin", "publish"])
     assert events.index(["plugin", "publish"]) < events.index(["native", "check"])
     assert events.count(["native", "check"]) == 1

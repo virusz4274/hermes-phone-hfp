@@ -66,6 +66,7 @@ def build_parser(*, managed=False, prog="hfp-mcp", version_provider=None):
         install.add_argument("--hermes-home", type=Path, help="Also install the plugin in this existing Hermes home")
         install.add_argument("--hermes", default="hermes", help="Managed Hermes launcher (default: hermes on PATH)")
         install.add_argument("--check", action="store_true", help="Check prerequisites without installing")
+        install.add_argument("--keep-config", action="store_true", help="Reuse existing environment, routing and credentials without rewriting them")
         status = commands.add_parser("status", help="Show observed installation, service, audio and phone state")
         status.add_argument("--json", action="store_true", help="Print the structured status report")
         for action, help_text in (
@@ -81,6 +82,7 @@ def build_parser(*, managed=False, prog="hfp-mcp", version_provider=None):
         update.add_argument("--python", help="Explicitly choose an existing host daemon interpreter")
         reset = commands.add_parser("reset", help="Discard HFP installation/data to prepare a clean reinstall")
         _destructive(reset)
+        reset.add_argument("--keep-config", action="store_true", help="Keep environment, routing and credentials while clearing HFP history and state")
         uninstall = commands.add_parser("uninstall", help="Remove phone integration and restore owned host settings")
         _destructive(uninstall)
         uninstall.add_argument("--purge", action="store_true", help="Also permanently remove saved HFP data and credentials")
