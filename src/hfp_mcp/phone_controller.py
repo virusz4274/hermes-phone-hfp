@@ -67,6 +67,8 @@ class PhoneController:
         self.work_started = False
         self.voice = None
         self.status = {"enabled": True, "state": "idle"}
+        self._status_before_management = None
+        self._management_disabled_status = None
         self._seen = None
         self._arrived = 0.0
         self._number = None
@@ -248,9 +250,23 @@ class PhoneController:
                 try:
                     require_enabled()
                 except ManagementDisabled:
-                    self.status = {'enabled': False, 'state': 'disabled', 'reason': 'management_disabled'}
+                    if self._management_disabled_status is None:
+                        self._status_before_management = dict(self.status)
+                        self._management_disabled_status = {
+                            'enabled': False, 'state': 'disabled', 'reason': 'management_disabled'}
+                        self.status = self._management_disabled_status
                     await asyncio.sleep(0.2)
                     continue
+                paused = self._management_disabled_status
+                if paused is not None:
+                    if (self.status is paused and paused.get('enabled') is False
+                            and paused.get('state') == 'disabled' and paused.get('reason') == 'management_disabled'):
+                        # Restore only our overlay; another status/error owns any
+                        # replacement. Keep diagnostics completed while paused.
+                        self.status = {**self._status_before_management,
+                                       **{key: value for key, value in paused.items()
+                                          if key not in {'enabled', 'state', 'reason'}}}
+                    self._status_before_management = self._management_disabled_status = None
                 if self.suspended:
                     await asyncio.sleep(0.2)
                     continue

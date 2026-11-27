@@ -273,8 +273,19 @@ def _disable_recovery(state, plan):
                           "pause_prepared": prepared}
 
 
-def _validate_action(repo, state, action):
+def _validate_action(repo, state, action, *, purge=False):
+    existing = state.get("operation") or {}
+    if existing:
+        operation_id = existing.get("id") if isinstance(existing, dict) else None
+        pending_action = existing.get("action") if isinstance(existing, dict) else None
+        if (not isinstance(operation_id, str) or not operation_id or len(operation_id) > 200
+                or any(character.isspace() for character in operation_id)
+                or not isinstance(pending_action, str)
+                or pending_action not in {"install", "update", "enable", "disable", "restart", "reset", "uninstall"}):
+            raise ValueError("The unfinished HFP operation has invalid metadata; inspect its management state before retrying")
     _operation_allowed(state, action)
+    if existing.get("action") == action and existing.get("purge", False) != purge:
+        raise ValueError("Retry the unfinished operation with the same --purge choice")
     if action in {"enable", "restart"}:
         if state["mode"] in {"not-installed", "uninstalled"}:
             raise ValueError("HFP is not installed; run hfp-mcp install first")
@@ -289,7 +300,7 @@ def perform(repo, action, *, check=False, purge=False, home=None, launcher=None)
     if os.geteuid() == 0:
         raise ValueError("Run hfp-mcp as the service user; only fixed host changes use sudo")
     repo, state = installation_state(repo, home, launcher)
-    _validate_action(repo, state, action)
+    _validate_action(repo, state, action, purge=purge)
     plan = inventory(repo, state)
     if check:
         print(f"HFP {action} preview: {len(plan['profiles'])} local profile(s), "
@@ -302,7 +313,7 @@ def perform(repo, action, *, check=False, purge=False, home=None, launcher=None)
     with runtime.update_lock(repo):
         # An update may have completed while this command waited for its lock.
         repo, state = installation_state(repo, home, launcher)
-        _validate_action(repo, state, action)
+        _validate_action(repo, state, action, purge=purge)
         # Freeze admission only for the short state transition; durable closed
         # state then protects the long native/host operations without lock inheritance.
         with management.gate.exclusive_admission():

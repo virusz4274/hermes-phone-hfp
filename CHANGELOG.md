@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Verify consumed source bytes and executable bits against Git, including ignored
+  or hidden edits. Match the backend's private/cache exclusions and verify staged
+  copies before publication so frozen identity cannot describe different code.
+- Keep version inspection safe for damaged source trees, and reject mismatched
+  purge retries or malformed operation journals before lifecycle changes.
+- Restore the phone controller's status when management admission reopens,
+  preserving newer errors/status updates. Render disabled and declined states
+  accurately in human phone status output.
 - Use rolling source updates without manual release-candidate bumps or release
   tags. Generate Python package metadata automatically from the commit and
   source content when installation or packaging is explicitly requested.

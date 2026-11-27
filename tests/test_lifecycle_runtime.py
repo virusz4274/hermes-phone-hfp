@@ -14,6 +14,78 @@ from tests.test_native_lifecycle import phone_native, prepared
 from setup import native_lifecycle
 
 
+@pytest.fixture
+async def idle_phone_controller():
+    from hfp_mcp.phone_controller import PhoneController
+    from hfp_mcp.routing import RoutingConfig
+    from tests.test_phone_routing import routing_data
+    observed = asyncio.Event()
+    def snapshot():
+        observed.set()
+        return {'connection': {'state': 'disconnected'}, 'call': {'id': None, 'state': 'idle'}}
+    controller = PhoneController(RoutingConfig.parse(routing_data()), snapshot=snapshot,
+                                 answer=None, end=None, make_voice=None)
+    controller.task = asyncio.create_task(controller.watch())
+    try:
+        yield controller, observed
+    finally:
+        await controller.close()
+
+
+@pytest.mark.parametrize('closed_mode', ['disabled', 'enabled'])
+async def test_idle_controller_restores_status_after_management_reopens(idle_phone_controller, closed_mode):
+    from tests.test_phone_controller import wait_for
+    controller, observed = idle_phone_controller
+    receipt = {'status': 'saved', 'call_id': 'previous-call'}
+    controller.status = {'enabled': True, 'state': 'idle', 'memory_save': receipt}
+    for _ in range(2):
+        management_gate.write_state({'format': 1, 'mode': closed_mode, 'admissions_closed': True})
+        await wait_for(lambda: controller.status.get('reason') == 'management_disabled')
+        paused = controller.status
+        await asyncio.sleep(0.25)
+        assert controller.status is paused
+        receipt = {'status': 'saved', 'call_id': 'completed-while-paused'}
+        paused['memory_save'] = receipt
+        observed.clear()
+        management_gate.write_state({'format': 1, 'mode': 'enabled', 'admissions_closed': False})
+        await asyncio.wait_for(observed.wait(), 1)
+        assert controller.status == {'enabled': True, 'state': 'idle', 'memory_save': receipt}
+
+
+async def test_controller_restores_failure_that_predated_management_pause(idle_phone_controller):
+    from tests.test_phone_controller import wait_for
+    controller, observed = idle_phone_controller
+    previous = {'enabled': True, 'state': 'failed', 'reason': 'session_failed'}
+    controller.status = dict(previous)
+    management_gate.write_state({'format': 1, 'mode': 'disabled', 'admissions_closed': True})
+    await wait_for(lambda: controller.status.get('reason') == 'management_disabled')
+    observed.clear()
+    management_gate.write_state({'format': 1, 'mode': 'enabled', 'admissions_closed': False})
+    await asyncio.wait_for(observed.wait(), 1)
+    assert controller.status == previous
+
+
+@pytest.mark.parametrize('change', ['replacement', 'inplace_error', 'inplace_call'])
+async def test_management_reopen_preserves_new_controller_status(idle_phone_controller, change):
+    from tests.test_phone_controller import wait_for
+    controller, observed = idle_phone_controller
+    management_gate.write_state({'format': 1, 'mode': 'disabled', 'admissions_closed': True})
+    await wait_for(lambda: controller.status.get('reason') == 'management_disabled')
+    if change == 'replacement':
+        controller.status = {'enabled': True, 'state': 'ready', 'call_id': 'new-call'}
+    elif change == 'inplace_error':
+        controller.status.update(enabled=True, state='failed', reason='caller_authority_lost')
+    else:
+        controller.status.update(enabled=True, state='connecting', reason='new_call', call_id='new-call')
+    current, expected = controller.status, dict(controller.status)
+    await asyncio.sleep(0.25)
+    assert controller.status is current and controller.status == expected
+    observed.clear()
+    management_gate.write_state({'format': 1, 'mode': 'enabled', 'admissions_closed': False})
+    await asyncio.wait_for(observed.wait(), 1)
+    assert controller.status is current and controller.status == expected
+
+
 @pytest.mark.parametrize('mode', ['disabled', 'not-installed', 'uninstalled'])
 def test_closed_mode_rejects_new_schedules_before_writing_intent(manager, mode):
     management_gate.write_state({'format': 1, 'mode': mode, 'admissions_closed': True})

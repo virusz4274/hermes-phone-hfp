@@ -39,6 +39,7 @@ daemon = [
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
+    "hatchling>=1.27",
     "httpx2>=2.0,<3",
     "build>=1.2,<2",
     "twine>=6,<7",
@@ -62,7 +63,7 @@ Changelog = "https://github.com/virusz4274/hermes-phone-hfp/blob/main/CHANGELOG.
 [tool.hatch.build]
 # One explicit input contract keeps Git checkouts and source snapshots identical.
 ignore-vcs = true
-exclude = ["__pycache__", "*.pyc", "*.egg-info", "dist", "build", ".pytest_cache", "*.so", ".local-backups", ".venv", ".venv-*", ".env", ".env.*", "*.env", "!*.env.example", "!*.env.*.example", "*.db", "*.db-*", "*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", "*.log", "*.pem", "*.key", "control.token", ".coverage", "htmlcov", ".ruff_cache"]
+exclude = ["__pycache__", "*.py[cdo]", "*.egg-info", "dist", "build", ".pytest_cache", "*.so", ".local-backups", ".venv", ".venv-*", ".git", ".hg", ".hatch", ".tox", ".nox", ".ruff_cache", ".mypy_cache", ".pixi", ".DS_Store", ".env", ".env.*", "*.env", "*.db", "*.db-*", "*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", "*.log", "*.pem", "*.key", "control.token", ".coverage", "htmlcov"]
 
 [tool.hatch.metadata.hooks.custom]
 path = "hatch_hooks.py"

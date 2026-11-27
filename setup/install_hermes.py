@@ -2,6 +2,7 @@
 """Install the optional phone plugin into an EXISTING Hermes home. No restart."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -166,6 +167,34 @@ def daemon_identity(root, record):
     return normalized
 
 
+def verify_copy(original, copied, root, staged_root, tools, exclusions):
+    """Reject a changed/mixed copy before associating it with source identity."""
+    def signature(folder, base):
+        result = {}
+        for path in folder.rglob("*"):
+            relative = path.relative_to(base)
+            if (tools["_excluded"](relative, exclusions)
+                    or relative.as_posix() == "src/hfp_mcp/" + tools["STAMP_NAME"]):
+                continue
+            if path.is_symlink():
+                raise ValueError("Phone plugin source copy contains a symlink")
+            if path.is_file():
+                result[path.relative_to(folder).as_posix()] = (
+                    hashlib.sha256(path.read_bytes()).hexdigest(), bool(path.stat().st_mode & 0o100))
+        return result
+    if signature(original, root) != signature(copied, staged_root):
+        raise ValueError("Phone plugin source changed while its portable snapshot was copied")
+
+
+def validate_snapshot(root, staged, expected):
+    """A staged tree must still match the frozen stamp before PM sees it."""
+    observed = identity_tools(root)["source_identity"](staged)
+    if observed["source"] != "archive" or any(observed[key] != expected[key]
+                                                for key in ("version", "commit", "dirty")):
+        raise ValueError("Staged phone plugin changed after its identity was frozen; retry from stable source")
+    return observed
+
+
 def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
     """Make a frozen portable snapshot for a future PM publication."""
     root = source.resolve().parent
@@ -179,7 +208,9 @@ def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
         return {name for name in names if (relative / name).as_posix() == "src/hfp_mcp/" + tools["STAMP_NAME"]
                 or tools["_excluded"](relative / name, exclusions)}
     shutil.copytree(source, destination, ignore=ignored)
+    verify_copy(source, destination, root, destination, tools, exclusions)
     shutil.copytree(root / "src/hfp_mcp", destination / "src/hfp_mcp", ignore=ignored)
+    verify_copy(root / "src/hfp_mcp", destination / "src/hfp_mcp", root, destination, tools, exclusions)
     project = metadata["project"]
     # PM receives a static portable version and bundled frozen identity. It does
     # not need this checkout, Git, daemon extras or our custom metadata hooks.
@@ -202,6 +233,8 @@ def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
     (destination / "pyproject.toml").write_text(text + "\n")
     for name in ("README.md", "LICENSE"):
         shutil.copy2(root / name, destination / name)
+        if (root / name).read_bytes() != (destination / name).read_bytes():
+            raise ValueError("Phone plugin packaging input changed while it was copied")
     manifest = destination / "plugin.yaml"
     if not manifest.is_file() or not (destination / "__init__.py").is_file():
         raise ValueError("Incomplete phone plugin source")
@@ -215,6 +248,7 @@ def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
     frozen = tools["freeze_identity"](destination, identity, retarget=True)
     (destination / "src/hfp_mcp" / tools["STAMP_NAME"]).write_text(json.dumps(frozen, sort_keys=True) + "\n")
     validate_source(root, identity)
+    validate_snapshot(root, destination, identity)
     return identity
 
 
@@ -298,6 +332,7 @@ def install_plugin(home: Path, source: Path, *, daemon_record=None):
         staged = Path(staging) / "hfp-phone"
         stage_plugin(source, staged, expected_identity=observed)
         validate_source(root, observed)
+        validate_snapshot(root, staged, observed)
         publish_plugin(home, staged)
         select_plugin(home, plugins)
         # Selection writes enabled/disabled lists transactionally. Read its

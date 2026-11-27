@@ -130,6 +130,36 @@ def test_destructive_modes_are_explicit_and_mutually_exclusive():
         assert rejected.value.code == 2
 
 
+@pytest.mark.parametrize("arguments", [["reset"], ["reset", "--check"], ["uninstall"],
+                                     ["uninstall", "--purge"], ["uninstall", "--check", "--purge"]])
+def test_public_cleanup_dispatch_stays_preview_without_explicit_apply(monkeypatch, arguments):
+    import setup
+    calls = []
+    fake = SimpleNamespace(perform=lambda repo, action, **kw: calls.append((action, kw)))
+    monkeypatch.setitem(sys.modules, "setup.lifecycle", fake)
+    monkeypatch.setattr(setup, "lifecycle", fake, raising=False)
+    monkeypatch.setattr(cli, "management_location", lambda *a: None)
+    assert cli.main(arguments) == 0
+    assert len(calls) == 1 and calls[0][0] == arguments[0]
+    assert calls[0][1]["check"] is True
+    assert calls[0][1]["purge"] == ("--purge" in arguments)
+
+
+@pytest.mark.parametrize("exception", [KeyError("SECRET"), TypeError("SECRET"), AttributeError("SECRET")])
+def test_host_metadata_shape_errors_are_concise_and_private(monkeypatch, capsys, exception):
+    import setup
+    def unavailable(*args, **kwargs):
+        raise exception
+    fake = SimpleNamespace(perform=unavailable)
+    monkeypatch.setitem(sys.modules, "setup.lifecycle", fake)
+    monkeypatch.setattr(setup, "lifecycle", fake, raising=False)
+    monkeypatch.setattr(cli, "management_location", lambda *a: None)
+    assert cli.main(["disable"]) == 1
+    output = capsys.readouterr()
+    assert "invalid installation or management metadata" in output.err
+    assert "SECRET" not in output.err and "Traceback" not in output.err and output.out == ""
+
+
 def test_runtime_doctor_help_has_all_flags_without_loading_configuration(monkeypatch, capsys):
     monkeypatch.setattr(RuntimeConfig, "load", lambda: pytest.fail("help loaded private configuration"))
     with pytest.raises(SystemExit) as stopped:
@@ -166,6 +196,25 @@ def test_human_phone_status_treats_unexpected_state_as_unknown(monkeypatch, caps
     monkeypatch.setattr(phone_cli, "control", lambda *a, **kw: {"enabled": True, "state": {"private": "SECRET"}})
     assert diagnostics.main(["phone", "status", "--human"]) == 0
     assert "Phone assistant: unknown" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["idle", "disabled", "declined", "connecting", "ready", "failed"])
+def test_human_phone_status_recognizes_controller_states_without_remote_details(monkeypatch, capsys, state):
+    monkeypatch.setattr(phone_cli, "control", lambda *a, **kw: {
+        "enabled": state != "disabled", "state": state, "reason": "SECRET remote reason", "call_id": "SECRET call"})
+    assert diagnostics.main(["phone", "status", "--human"]) == 0
+    output = capsys.readouterr().out
+    assert "Phone assistant: " + state in output and "SECRET" not in output
+
+
+def test_management_disabled_human_status_points_to_mode_and_enable(monkeypatch, capsys):
+    monkeypatch.setattr(phone_cli, "control", lambda *a, **kw: {
+        "enabled": False, "state": "disabled", "reason": "management_disabled", "body": "SECRET"})
+    assert diagnostics.main(["phone", "status", "--human"]) == 0
+    output = capsys.readouterr().out
+    assert "Phone assistant: disabled" in output
+    assert "hfp-mcp status" in output and "if disabled, run hfp-mcp enable" in output
+    assert "route validate" not in output and "SECRET" not in output
 
 
 def test_malformed_status_object_is_not_printed_as_success(monkeypatch, capsys):
@@ -429,6 +478,28 @@ def test_host_uninstalled_source_is_explicit_and_gitless_identity_is_unknown(tmp
     text = cli.version_text(tmp_path)
     assert seen == [tmp_path]
     assert "0.1.2.dev0" in text and "commit unknown" in text and "[source checkout]" in text
+
+
+@pytest.mark.parametrize("damage", ["invalid-toml-shape", "symlink-source-input"])
+def test_host_source_version_survives_uninspectable_checkout(tmp_path, monkeypatch, capsys, damage):
+    repo = tmp_path / "source"
+    grammar = repo / "src/hfp_mcp/cli_parser.py"
+    grammar.parent.mkdir(parents=True)
+    grammar.write_bytes((ROOT / "src/hfp_mcp/cli_parser.py").read_bytes())
+    if damage == "invalid-toml-shape":
+        (repo / "pyproject.toml").write_text("[tool]\nhatch=[]\n")
+    else:
+        outside = tmp_path / "outside.py"
+        outside.write_text("# outside the source distribution\n")
+        (grammar.parent / "external.py").symlink_to(outside)
+    monkeypatch.setattr(cli, "REPO", repo)
+    monkeypatch.setattr(cli, "management_location", lambda *a: pytest.fail("version loaded management state"))
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--version"])
+    assert stopped.value.code == 0
+    output = capsys.readouterr()
+    assert output.out == "hfp-mcp package unknown (commit unknown) [source checkout]\n"
+    assert output.err == ""
 
 
 def test_status_recorded_identity_wins_over_checkout_and_runtime_package(status_installation, capsys):

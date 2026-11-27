@@ -333,3 +333,33 @@ def test_daemon_record_argument_survives_managed_bootstrap(tmp_path, monkeypatch
     monkeypatch.setattr(installer.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
     installer.main()
     assert calls == [["--managed-child", "--home", str(home), "--daemon-record", str(record)]]
+
+
+def test_staged_edit_after_freeze_refuses_publication(tmp_path, source, monkeypatch):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    original = installer.stage_plugin
+    def mutate(original_source, staged, **kwargs):
+        result = original(original_source, staged, **kwargs)
+        (staged / "src/hfp_mcp/hermes_bridge.py").write_text("# staged bytes changed after freeze\n")
+        return result
+    monkeypatch.setattr(installer, "stage_plugin", mutate)
+    monkeypatch.setattr(installer, "publish_plugin", lambda *args: pytest.fail("an invalid sealed snapshot cannot publish"))
+    with pytest.raises(ValueError, match="Staged phone plugin changed"):
+        installer.install_plugin(home, source)
+    assert (home / "config.yaml").read_text() == "model: preserve\n"
+    assert not (home / "plugins").exists()
+
+
+def test_mixed_copy_cannot_receive_the_original_source_identity(tmp_path, source, monkeypatch):
+    original = installer.shutil.copytree
+    def copy(path, destination, **kwargs):
+        result = original(path, destination, **kwargs)
+        if path == source:
+            (Path(destination) / "__init__.py").write_text("# incorrect copied bytes\n")
+        return result
+    monkeypatch.setattr(installer.shutil, "copytree", copy)
+    with pytest.raises(ValueError, match="source changed while its portable snapshot was copied"):
+        installer.stage_plugin(source, tmp_path / "staged")
+    assert (source / "__init__.py").read_text() == "# current plugin"

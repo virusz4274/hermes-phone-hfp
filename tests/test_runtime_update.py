@@ -1,4 +1,4 @@
-"""Deployment boundaries use temporary files, fake package builds and fake services."""
+"""Deployment boundaries use virtual wheels and fake services; never build artifacts."""
 
 import hashlib
 import json
@@ -60,6 +60,29 @@ def deployment(tmp_path, monkeypatch):
     commands = []
     failure = {"step": None}
 
+    class VirtualWheel:
+        def __init__(self, path):
+            self.path = path
+
+        def __str__(self):
+            return str(self.path)
+
+        def as_uri(self):
+            return self.path.as_uri()
+
+        def read_bytes(self):
+            return b"application wheel"
+
+    original_glob = Path.glob
+
+    def virtual_artifacts(path, pattern, *args, **kwargs):
+        if (pattern == "hfp_mcp-*.whl" and path.name == "wheels"
+                and path.parent.parent == repo):
+            return iter([VirtualWheel(path / "hfp_mcp-fixture-py3-none-any.whl")])
+        return original_glob(path, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", virtual_artifacts)
+
     def run(command, **kwargs):
         command = [str(part) for part in command]
         commands.append(command)
@@ -71,7 +94,6 @@ def deployment(tmp_path, monkeypatch):
         elif normalized[1:4] == ["-m", "pip", "wheel"]:
             wheels = Path(command[command.index("--wheel-dir") + 1])
             wheels.mkdir()
-            (wheels / "hfp_mcp-0.1.1rc2-py3-none-any.whl").write_bytes(b"application wheel")
         elif normalized[1:4] == ["-m", "pip", "install"] and failure["step"] == "dependencies":
             raise subprocess.CalledProcessError(1, command)
         elif command[-2:] == ["gateway", "stop"]:

@@ -54,11 +54,16 @@ def version_text(repo):
         try:
             _, record = runtime.read_installation(repo)
             identity = recorded_identity(record)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             identity = helpers["normalize_identity"]({})
         origin = "installed"
     else:
-        identity = helpers["source_identity"](repo)
+        try:
+            identity = helpers["source_identity"](repo)
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
+            # --version also serves as a recovery command for damaged source
+            # trees. Never invent a SHA or expose an inspection traceback.
+            identity = helpers["normalize_identity"]({})
         origin = "source checkout"
     return "hfp-mcp " + helpers["display_identity"](identity) + " [" + origin + "]"
 
@@ -189,6 +194,8 @@ def main(argv=None):
         return 0
     except subprocess.CalledProcessError as exc:
         print(f"hfp-mcp: command failed (exit {exc.returncode}); inspect the reported operation before retrying", file=sys.stderr)
+    except (KeyError, TypeError, AttributeError):
+        print("hfp-mcp: invalid installation or management metadata; inspect hfp-mcp status", file=sys.stderr)
     except (OSError, ValueError, ImportError, subprocess.SubprocessError) as exc:
         # Our host modules produce safe errors; never render captured native output.
         message = str(exc) if isinstance(exc, ValueError) else "operation unavailable; check installation, permissions and service state"

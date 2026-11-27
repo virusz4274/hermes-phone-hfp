@@ -26,8 +26,7 @@ class CustomBuildHook(BuildHookInterface):
     def initialize(self, version, build_data):
         tools = identity_tools(self.root)
         identity = tools["source_identity"](self.root)
-        if self.metadata.version != identity["version"]:
-            raise ValueError("Source changed after package metadata was resolved; retry from a stable checkout")
+        tools["require_metadata_version"](self.metadata.version, identity)
         frozen = tools["freeze_identity"](self.root, identity)
         self._observed_identity = identity
         self._identity_storage = tempfile.TemporaryDirectory(prefix="hfp-build-identity-")

@@ -9,6 +9,7 @@ import hashlib
 from fnmatch import fnmatchcase
 from importlib.metadata import PackageNotFoundError, distribution
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,6 +27,11 @@ _DEFAULT_INPUTS = (
 _HEX = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.!+_-]{0,199}\Z")
+_HATCH_EXCLUDED_DIRECTORIES = frozenset({
+    ".git", ".hg", ".hatch", ".tox", ".nox", ".mypy_cache", ".pixi",
+    "__pycache__", ".venv", ".ruff_cache", ".pytest_cache",
+})
+_HATCH_EXCLUDED_FILES = frozenset({".DS_Store", ".git"})
 
 
 def normalize_identity(value):
@@ -65,6 +71,7 @@ def _git(root, *arguments):
         result = subprocess.run(
             ["git", "--no-optional-locks", "-C", str(root), *arguments], capture_output=True, text=True,
             stdin=subprocess.DEVNULL, timeout=5, check=False,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -84,32 +91,27 @@ def _git_details(root):
     status = _git(root, "status", "--porcelain=v1", "--untracked-files=normal")
     if status is None or _git(root, "rev-parse", "HEAD") != parts[0]:
         return None
-    return parts[0], int(parts[1]), bool(status)
+    matches = _git_inputs_match(root, parts[0])
+    if matches is None or _git(root, "rev-parse", "HEAD") != parts[0]:
+        return None
+    return parts[0], int(parts[1]), bool(status) or not matches
 
 
 def _excluded(relative, rules):
-    # The project's explicit Hatch rules contain basename patterns only. Apply
-    # ordered exceptions to each component, retaining excluded ancestor pruning.
-    for part in relative.parts:
-        excluded = part in {"__pycache__", ".pytest_cache", ".git"}
-        for rule in rules:
-            negate = rule.startswith("!")
-            pattern = rule[1:] if negate else rule
-            if fnmatchcase(part, pattern):
-                excluded = not negate
-        if excluded:
-            return True
-    return False
+    # Positive basename rules mirror the explicit Hatch selection contract.
+    # Defaults are unconditional in Hatch and cannot be undone by file rules.
+    return any(
+        part in _HATCH_EXCLUDED_DIRECTORIES or part in _HATCH_EXCLUDED_FILES
+        or fnmatchcase(part, "*.py[cdo]") or any(fnmatchcase(part, rule) for rule in rules)
+        for part in relative.parts
+    )
 
 
-def content_digest(root):
-    """Hash the distribution inputs, excluding generated identity/cache files.
-
-    The explicit input list is shared by repository and extracted source trees.
-    Staged portable snapshots have a smaller input set and receive a stamp with
-    their own digest, while retaining the original package version/commit.
-    """
+def _input_contract(root):
     root = Path(root).resolve()
+    override = root / "hatch.toml"
+    if override.exists() or override.is_symlink():
+        raise ValueError("hatch.toml overrides are unsupported; keep source selection in pyproject.toml")
     try:
         config = tomllib.loads((root / "pyproject.toml").read_text())
     except (OSError, ValueError):
@@ -117,13 +119,25 @@ def content_digest(root):
     build = config.get("tool", {}).get("hatch", {}).get("build", {})
     target = build.get("targets", {}).get("sdist", {})
     exclusions = build.get("exclude", [])
-    if not isinstance(exclusions, list) or any(not isinstance(rule, str) or "/" in rule for rule in exclusions):
-        raise ValueError("Source identity exclusions must be simple filename patterns")
+    if not isinstance(exclusions, list) or any(not isinstance(rule, str) or "/" in rule or rule.startswith("!") for rule in exclusions):
+        raise ValueError("Source identity exclusions must be positive filename patterns")
     selected = target.get("only-include", _DEFAULT_INPUTS)
     if not isinstance(selected, list | tuple) or any(not isinstance(name, str) for name in selected):
         raise ValueError("Invalid source identity input configuration")
     # The custom hook is consumed for both archive metadata and wheel metadata.
     selected = (*selected, "hatch_hooks.py")
+    return selected, exclusions
+
+
+def _included(relative, selected, exclusions):
+    if _excluded(relative, exclusions) or relative.as_posix() == "src/hfp_mcp/" + STAMP_NAME:
+        return False
+    return any(relative == Path(name) or Path(name) in relative.parents for name in selected)
+
+
+def _input_files(root):
+    root = Path(root).resolve()
+    selected, exclusions = _input_contract(root)
     paths = set()
     for name in selected:
         item = Path(name)
@@ -136,7 +150,6 @@ def content_digest(root):
             paths.update(path.rglob("*"))
         elif path.exists():
             paths.add(path)
-    digest = hashlib.sha256()
     for path in sorted(paths):
         relative = path.relative_to(root)
         if _excluded(relative, exclusions) or relative.as_posix() == "src/hfp_mcp/" + STAMP_NAME:
@@ -145,10 +158,63 @@ def content_digest(root):
             raise ValueError("Source identity inputs must not contain symlinks")
         if not path.is_file():
             continue
+        yield path
+
+
+def _git_inputs_match(root, commit):
+    """Prove consumed bytes against HEAD, including Git-ignored/hidden edits."""
+    listing = _git(root, "ls-tree", "-r", "-z", "--full-tree", commit)
+    if listing is None:
+        return None
+    selected, exclusions = _input_contract(root)
+    expected = {}
+    for entry in listing.split("\0"):
+        if not entry:
+            continue
+        try:
+            header, name = entry.split("\t", 1)
+            mode, kind, blob = header.split(" ")
+        except ValueError:
+            return None
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or not _HEX.fullmatch(blob):
+            return None
+        if _included(relative, selected, exclusions):
+            expected[relative] = (mode, kind, blob)
+    actual = set()
+    for path in _input_files(root):
+        relative = path.relative_to(root)
+        actual.add(relative)
+        item = expected.get(relative)
+        if item is None:
+            return False
+        mode, kind, blob = item
+        if kind != "blob" or mode not in {"100644", "100755"}:
+            return False
         content = path.read_bytes()
-        name = relative.as_posix().encode()
+        algorithm = hashlib.sha1 if len(blob) == 40 else hashlib.sha256
+        observed = algorithm(b"blob " + str(len(content)).encode() + b"\0" + content).hexdigest()
+        executable = bool(path.stat().st_mode & 0o100)
+        if observed != blob or executable != (mode == "100755"):
+            return False
+    return actual == set(expected)
+
+
+def content_digest(root):
+    """Hash consumed paths, bytes and canonical executable bits.
+
+    The explicit input list is shared by repository and extracted source trees.
+    Staged portable snapshots have a smaller input set and receive a stamp with
+    their own digest, while retaining the original package version/commit.
+    """
+    root = Path(root).resolve()
+    digest = hashlib.sha256()
+    for path in _input_files(root):
+        content = path.read_bytes()
+        name = path.relative_to(root).as_posix().encode()
         digest.update(len(name).to_bytes(8, "big"))
         digest.update(name)
+        digest.update(bytes([bool(path.stat().st_mode & 0o100)]))
         digest.update(len(content).to_bytes(8, "big"))
         digest.update(content)
     return digest.hexdigest()
@@ -173,6 +239,13 @@ def source_identity(repo):
     # but no claimed Git revision. No other installation is a source of authority.
     return {"format": FORMAT, "version": f"{BASE_VERSION}.dev0+source.{digest}",
             "commit": None, "dirty": None, "source": "unknown", "content_digest": digest}
+
+
+def require_metadata_version(version, identity):
+    """Reject cached package metadata that differs from the observed source."""
+    expected = normalize_identity(identity)["version"]
+    if not isinstance(version, str) or not expected or version != expected:
+        raise ValueError("Source changed after package metadata was resolved; retry from a stable checkout")
 
 
 def freeze_identity(root, identity, *, retarget=False):

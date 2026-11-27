@@ -168,6 +168,15 @@ and updates require portable plugin staging to match it, and refuse source chang
 during preparation. Keep the daemon and Hermes plugin together. No tag creation,
 release publication or artifact-generation workflow is added by this policy.
 
+Source identity checks consumed bytes and executable bits against Git even when
+Git's normal status hides an edit. Private environment files, backup directories
+and backend cache files are excluded; the public `setup/hfp-mcp.env.example`
+remains available. Package selection is defined in `pyproject.toml`; alternate
+`hatch.toml` overrides are refused to keep selection and identity consistent.
+Use a Git checkout for local changes. An edited source snapshot with cached
+`PKG-INFO` metadata is refused when its frozen version no longer matches the
+consumed source; an unchanged verified source snapshot remains supported.
+
 Public note replacements require `expected_revision` from the preceding read;
 stale revisions cause a conflict and omitted revisions fail validation. Existing
 notes and transcripts are preserved by the automatic database additions.

@@ -46,7 +46,7 @@ def render_phone_status(result):
     enabled = result.get("enabled")
     print("Automatic routing:", "enabled" if enabled is True else "disabled" if enabled is False else "unknown")
     state = result.get("state")
-    known_states = {"idle", "connecting", "starting", "routing", "ready", "active", "failed", "stopping", "disconnected"}
+    known_states = {"idle", "disabled", "declined", "connecting", "starting", "routing", "ready", "active", "failed", "stopping", "disconnected"}
     print("Phone assistant:", state if isinstance(state, str) and state in known_states else "unknown")
     groups = result.get("native_phone_tasks")
     if isinstance(groups, list) and all(isinstance(group, dict) for group in groups):
@@ -62,8 +62,12 @@ def render_phone_status(result):
     callbacks = result.get("scheduled_callbacks")
     if isinstance(callbacks, list):
         print("Scheduled phone requests:", len(callbacks))
-    if enabled is False:
+    if result.get("reason") == "management_disabled":
+        print("Next: run hfp-mcp status to inspect integration mode; if disabled, run hfp-mcp enable when you want phone integration again.")
+    elif enabled is False:
         print("Next: run hfp-mcp route validate and configure the caller routes you want to admit.")
+    elif state == "declined":
+        print("Next: run hfp-mcp route validate and review caller admission rules.")
     elif state == "failed":
         print("Next: run hfp-mcp doctor to inspect the unavailable component.")
 

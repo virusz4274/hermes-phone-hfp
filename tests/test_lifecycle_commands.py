@@ -353,14 +353,29 @@ def test_purge_uninstall_deletes_only_hfp_data_and_preserves_shared_settings(dep
         assert db.execute("SELECT id FROM sessions").fetchall() == [("unrelated-root",)]
 
 
-def test_uninstall_retry_requires_original_purge_choice(deployment):
+@pytest.mark.parametrize("original_purge", [False, True])
+def test_uninstall_retry_requires_original_purge_choice_in_preview_and_apply(deployment, original_purge):
     site = deployment
     site.failure["host"] = "remove"
     with pytest.raises(ValueError):
-        lifecycle.perform(site.repo, "uninstall", purge=False)
-    with pytest.raises(ValueError, match="same --purge"):
-        lifecycle.perform(site.repo, "uninstall", purge=True)
+        lifecycle.perform(site.repo, "uninstall", purge=original_purge)
+    before = management.state_path().read_bytes()
+    events = list(site.events)
+    for preview in (True, False):
+        with pytest.raises(ValueError, match="same --purge"):
+            lifecycle.perform(site.repo, "uninstall", check=preview, purge=not original_purge)
+    assert management.state_path().read_bytes() == before and site.events == events
     assert site.caller.exists() and site.calls.exists()
+
+
+def test_cleanup_recovery_may_choose_purge_after_nondestructive_operation(deployment):
+    site = deployment
+    site.failure["pause_held"] = True
+    with pytest.raises(ValueError, match="job changed"):
+        lifecycle.perform(site.repo, "disable")
+    before = management.state_path().read_bytes()
+    result = lifecycle.perform(site.repo, "uninstall", check=True, purge=True)
+    assert result["preview"] and management.state_path().read_bytes() == before
 
 
 def test_preview_does_not_change_data_services_or_gate(deployment):
@@ -382,6 +397,25 @@ def test_active_call_refuses_before_closing_admission_or_stopping_service(deploy
     with pytest.raises(ValueError, match="active call"):
         lifecycle.perform(deployment.repo, "disable")
     assert management.state_path().read_bytes() == before and deployment.services[runtime.DAEMON_UNIT]
+
+
+@pytest.mark.parametrize("operation", [
+    {"action": "disable"}, {"id": "", "action": "disable"},
+    {"id": 42, "action": "disable"}, {"id": "x" * 201, "action": "disable"},
+    {"id": "bad\noperation", "action": "disable"},
+    {"id": "operation", "action": "unsupported"}, {"id": "operation", "action": []},
+])
+@pytest.mark.parametrize("preview", [False, True])
+def test_malformed_pending_operation_is_refused_before_inventory_or_gate_changes(deployment, operation, preview):
+    state = management.read_state()
+    state["operation"] = operation
+    management.write_state(state)
+    before = management.state_path().read_bytes()
+    services = dict(deployment.services)
+    with pytest.raises(ValueError, match="invalid metadata"):
+        lifecycle.perform(deployment.repo, "disable", check=preview)
+    assert management.state_path().read_bytes() == before and deployment.services == services
+    assert deployment.events == []
 
 
 def test_disabled_restart_is_not_an_implicit_enable(deployment):

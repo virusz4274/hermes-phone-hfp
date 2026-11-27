@@ -1,4 +1,5 @@
 """Rolling identity checks use source/JSON fixtures only, never package builds."""
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ name = "hfp-mcp"
 dynamic = ["version"]
 [tool.hatch.build]
 ignore-vcs = true
-exclude = ["__pycache__", "*.pyc", ".env", ".env.*", "*.env", "!*.env.example", "!*.env.*.example", "*.db", "*.db-*", "*.so"]
+exclude = ["__pycache__", "*.pyc", ".env", ".env.*", "*.env", "*.db", "*.db-*", "*.so"]
 [tool.hatch.build.targets.sdist]
 only-include = ["src", "pyproject.toml", "README.md", "hatch_hooks.py"]
 ''')
@@ -173,3 +174,114 @@ def test_display_uses_installed_commit_or_honest_unknown():
     assert identity.display_identity({"version": "long-package-version", "commit": "a" * 40, "dirty": True}) == "commit aaaaaaaaaaaa dirty"
     assert identity.display_identity({"content_digest": "b" * 64}) == "source bbbbbbbbbbbb (commit unknown)"
     assert identity.display_identity({"version": "0.1.1rc3"}) == "package 0.1.1rc3 (commit unknown)"
+
+
+def git_tree_listing(root, algorithm=hashlib.sha1):
+    records = []
+    for path in identity._input_files(root):
+        data = path.read_bytes()
+        blob = algorithm(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+        mode = "100755" if path.stat().st_mode & 0o100 else "100644"
+        records.append(mode + " blob " + blob + "\t" + path.relative_to(root).as_posix() + "\0")
+    return "".join(records)
+
+
+def mocked_clean_status_git(monkeypatch, root, listing, commit="a" * 40):
+    def git(repo, *arguments):
+        assert repo == root
+        if arguments == ("rev-parse", "--show-toplevel"):
+            return str(root)
+        if arguments == ("show", "-s", "--format=%H%x00%ct", "HEAD"):
+            return commit + "\0" + "1700000000"
+        if arguments == ("status", "--porcelain=v1", "--untracked-files=normal"):
+            return ""  # Model ignored files and Git assume-unchanged flags.
+        if arguments == ("rev-parse", "HEAD"):
+            return commit
+        if arguments == ("ls-tree", "-r", "-z", "--full-tree", commit):
+            return listing
+        pytest.fail("Unexpected non-read-only Git probe: " + repr(arguments))
+    monkeypatch.setattr(identity, "_git", git)
+
+
+def test_ignored_consumed_file_is_dirty_despite_clean_git_status(tree, monkeypatch):
+    mocked_clean_status_git(monkeypatch, tree, git_tree_listing(tree))
+    clean = identity.source_identity(tree)
+    assert clean["dirty"] is False
+    (tree / "src/hfp_mcp/ignored-by-global-gitignore.json").write_text('{"changed": true}\n')
+    observed = identity.source_identity(tree)
+    assert observed["dirty"] is True and observed["version"] != clean["version"]
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "executable"])
+def test_consumed_head_files_cannot_hide_behind_assume_unchanged(tree, monkeypatch, change):
+    mocked_clean_status_git(monkeypatch, tree, git_tree_listing(tree))
+    clean = identity.source_identity(tree)
+    target = tree / "src/hfp_mcp/__init__.py"
+    if change == "edit":
+        target.write_text("# changed bytes hidden from git status\n")
+    elif change == "delete":
+        target.unlink()
+    else:
+        target.chmod(0o755)
+    observed = identity.source_identity(tree)
+    assert observed["dirty"] is True and observed["version"] != clean["version"]
+    assert observed["content_digest"] != clean["content_digest"]
+
+
+def test_sha256_git_repository_input_proof(tree, monkeypatch):
+    mocked_clean_status_git(monkeypatch, tree, git_tree_listing(tree, hashlib.sha256), "b" * 64)
+    clean = identity.source_identity(tree)
+    assert clean["commit"] == "b" * 64 and clean["dirty"] is False
+    (tree / "README.md").write_text("changed bytes\n")
+    assert identity.source_identity(tree)["dirty"] is True
+
+
+def test_failed_git_input_proof_does_not_claim_a_clean_commit(tree, monkeypatch):
+    mocked_clean_status_git(monkeypatch, tree, None)
+    observed = identity.source_identity(tree)
+    assert observed["commit"] is None and observed["dirty"] is None
+
+
+def test_negated_exclusions_are_rejected_instead_of_claiming_false_preimage(tree):
+    project = tree / "pyproject.toml"
+    project.write_text(project.read_text().replace('exclude = [', 'exclude = ["!*.env.example", '))
+    with pytest.raises(ValueError, match="positive filename patterns"):
+        identity.content_digest(tree)
+
+
+def test_hatch_override_cannot_change_consumed_inputs_behind_the_stamp(tree):
+    (tree / "hatch.toml").write_text('[build]\nexclude = ["src"]\n')
+    with pytest.raises(ValueError, match="hatch.toml overrides are unsupported"):
+        identity.content_digest(tree)
+
+
+def test_cached_metadata_version_must_agree_before_any_future_build_action():
+    expected = {"version": "0.1.2.dev1+source.abc"}
+    identity.require_metadata_version(expected["version"], expected)
+    with pytest.raises(ValueError, match="Source changed after package metadata"):
+        identity.require_metadata_version("0.0.0", expected)
+
+
+def test_git_probes_disable_lazy_fetch_prompts_and_optional_index_writes(tree, monkeypatch):
+    calls = []
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=1, stdout="")
+    monkeypatch.setattr(identity.subprocess, "run", run)
+    assert identity._git(tree, "ls-tree", "HEAD") is None
+    command, options = calls[0]
+    assert command[:2] == ["git", "--no-optional-locks"]
+    assert options["env"]["GIT_NO_LAZY_FETCH"] == "1"
+    assert options["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert options["stdin"] == identity.subprocess.DEVNULL
+
+
+@pytest.mark.parametrize(("mode", "changed"), [(0o654, False), (0o645, False), (0o744, True)])
+def test_canonical_executable_state_uses_only_owner_execute_bit(tree, monkeypatch, mode, changed):
+    mocked_clean_status_git(monkeypatch, tree, git_tree_listing(tree))
+    original = identity.source_identity(tree)
+    (tree / "src/hfp_mcp/__init__.py").chmod(mode)
+    observed = identity.source_identity(tree)
+    assert observed["dirty"] is changed
+    assert (observed["content_digest"] != original["content_digest"]) is changed
+    assert (observed["version"] != original["version"]) is changed
