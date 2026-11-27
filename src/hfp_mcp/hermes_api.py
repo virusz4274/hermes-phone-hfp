@@ -53,7 +53,7 @@ class HermesAPI:
         return bridge
 
     async def bind(
-        self, call_id: str, number: str | None, endpoint: str, policy: str, *, parent_binding_id=None, outbound=False, memory_closeout=False
+        self, call_id: str, number: str | None, endpoint: str, policy: str, *, parent_binding_id=None, outbound=False, memory_closeout=False, foreground=False
     ) -> dict:
         return await self.request(
             "POST",
@@ -66,12 +66,13 @@ class HermesAPI:
                 "policy": policy,
                 **({"outbound": True} if outbound else {}),
                 **({"memory_closeout": True} if memory_closeout else {}),
+                **({"foreground": True} if foreground else {}),
                 **({"parent_binding_id": parent_binding_id} if parent_binding_id else {}),
             },
         )
 
     async def revoke(self, session_id: str):
-        await self.request("DELETE", f"v1/hfp/bindings/{session_id}", bridge=True)
+        return await self.request("DELETE", f"v1/hfp/bindings/{session_id}", bridge=True)
 
     async def caller_notes(self, number, *, notes=None, expected_revision=None):
         return await self.request("POST", "v1/hfp/caller-notes/" + ("read" if notes is None else "update"),
@@ -118,14 +119,19 @@ class HermesAPI:
         revoke=None,
         binding_id=None,
         on_started=None,
+        foreground=False,
     ) -> AsyncIterator[dict]:
         payload = {"input": text, "session_id": session_id}
         if history:
             payload["conversation_history"] = history
-        headers = {
-            "Idempotency-Key": request_id,
-            "X-Hermes-Session-Key": f"hfp:{self.endpoint.profile}:{caller_id}",
-        }
+        headers = {"Idempotency-Key": request_id}
+        if foreground:
+            # The request owns a fresh native root. A shared routing key could
+            # otherwise resolve this call's execution to another request's root.
+            headers["X-HFP-Foreground"] = session_id
+            headers["X-HFP-Bridge-Token"] = self.endpoint.secret(True)
+        else:
+            headers["X-Hermes-Session-Key"] = f"hfp:{self.endpoint.profile}:{caller_id}"
         if binding_id:
             headers["X-HFP-Binding"] = binding_id
             headers["X-HFP-Bridge-Token"] = self.endpoint.secret(True)

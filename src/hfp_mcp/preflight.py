@@ -37,6 +37,7 @@ async def endpoint_checks(name, endpoint, routes):
             )
         readiness = capabilities.get("readiness", {})
         identity_available = readiness.get("run_identity", {}).get("available") is True
+        foreground_available = capabilities.get("foreground_phone_requests") is True
         tasks_available = identity_available and capabilities.get("parallel_phone_tasks") is True
         if not identity_available:
             classic_primary = any(route.voice == "classic" for route in routes)
@@ -44,9 +45,17 @@ async def endpoint_checks(name, endpoint, routes):
                 Check(
                     key + ":run-identity",
                     "error" if classic_primary else "warning",
-                    "Exact run identity unavailable; classic voice, in-call Hermes delegation, parallel tasks, and agent follow-up decisions are disabled",
+                    ("Exact run identity unavailable; foreground Hermes requests can run while the caller waits, "
+                     "but classic voice, parallel/background tasks and agent follow-up decisions are disabled"
+                     if foreground_available else
+                     "Exact run identity unavailable; classic voice, in-call Hermes delegation, parallel tasks, and agent follow-up decisions are disabled"),
                 )
             )
+            if foreground_available:
+                checks.append(Check(
+                    key + ":foreground", "ok",
+                    "Foreground Hermes requests available: one isolated request at a time, within the active call",
+                ))
         elif any(route.continuity for route in routes) and not tasks_available:
             classic_continuity = any(route.voice == "classic" and route.continuity for route in routes)
             checks.append(

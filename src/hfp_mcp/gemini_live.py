@@ -472,6 +472,8 @@ class GeminiLiveManager(GeminiPlaybackMixin, LiveAIManager):
                 "function_protocol_errors": self._function_protocol_errors,
                 "tool_bridge": {
                     "mode": "background_runs" if "hermes_task" in self._allowed_tools else "synchronous",
+                    "foreground_requests_available": "ask_hermes" in self._allowed_tools,
+                    "background_tasks_available": "hermes_task" in self._allowed_tools,
                     "calls_received": self._broker_tool_calls_received,
                     "calls_accepted": self._broker_tool_calls_accepted,
                     "results_submitted": self._broker_tool_results_submitted,
@@ -2083,6 +2085,14 @@ def _live_config(
             "time or other changed outcome until task status confirms that specific change. "
             "An earlier task result does not confirm a later correction; pending_steer means "
             "the correction has not yet been applied. "
+        )
+    elif "ask_hermes" in allowed_tools:
+        system_instruction += (
+            "ask_hermes handles one foreground request at a time while this call remains active. "
+            "Keep conversing while it runs, then explain its actual result; a request being accepted "
+            "is not completion. Do not start a parallel request or promise continuation after hangup. "
+            "Ending the call or resetting its conversation cancels the current request; completed "
+            "actions are not undone. Scheduling must be confirmed before hanging up. "
         )
     if "phone_session" in allowed_tools:
         system_instruction += (

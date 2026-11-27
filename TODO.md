@@ -75,6 +75,8 @@ future extensions; current feature availability is in
   implementation work. Keep dependent execution unavailable until native-path
   authority and revocation checks pass. Never substitute provider request IDs,
   conversation routes, latest-run lookup or session prefixes as authority.
+  Foreground `ask_hermes` now uses separate, single-use native admission checks;
+  it does not depend on this deferred reusable-session integration.
 
 ## Constraints
 

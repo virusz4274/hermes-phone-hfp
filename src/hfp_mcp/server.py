@@ -3576,7 +3576,7 @@ def _create_phone_controller(routing):
             return ClassicVoice(controller, acquire=acquire_classic,
                 release=release_audio_stream, clear=clear_audio_playback)
         _gemini_allowed_tools = frozenset({"end_call", "phone_status"})
-        if controller.run_identity_available and (not controller.conversation or controller.native_tasks_available):
+        if controller.delegation_available:
             _gemini_allowed_tools |= {"ask_hermes"}
         policy = controller.config.policies[controller.route.policy]
         if policy.admin:

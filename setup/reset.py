@@ -118,6 +118,17 @@ def profile_inventory(home):
     callers = home / "hfp-phone/callers.sqlite3"
     if callers.exists():
         with readonly_db(callers) as db:
+            foreground = {row[0] for row in table_rows(db, "foreground_requests", ["root_id"])}
+            if any(not isinstance(root, str) or not re.fullmatch(r"hfp-fg-[a-f0-9]{32}", root) for root in foreground):
+                raise ValueError("Invalid foreground ownership in HFP ledger")
+            foreground_sessions = set(foreground)
+            for session, root in table_rows(db, "foreground_members", ["session_id", "root_id"]):
+                if root not in foreground or not isinstance(session, str) or not session:
+                    raise ValueError("Invalid foreground member ownership in HFP ledger")
+                foreground_sessions.add(session)
+            if foreground_sessions:
+                sessions.update(foreground_sessions)
+                result["foreground_sessions"] = sorted(foreground_sessions)
             for (root,) in table_rows(db, "managed_sessions", ["root_id"]):
                 sessions.add(root)
             for (root,) in table_rows(db, "phone_task_sessions", ["root_id"]):
@@ -459,7 +470,45 @@ def native_inventory(info):
             if path.read_text() != content:
                 raise ValueError("Generated phone script identity changed")
             scripts.append({"path": str(path), "identity": identity(path)})
+    foreground = _foreground_inventory(home, info.get("foreground_sessions", []))
+    if foreground:
+        info = {**info, "foreground_sessions": foreground,
+                "sessions": sorted(set(info["sessions"]) | set(foreground))}
     return {**info, "plugins": plugins, "jobs": owned, "script_paths": scripts}
+
+
+def _foreground_inventory(home, sessions):
+    """Include every native child, even before its first authorization hook."""
+    if not sessions:
+        return []
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+    from persistence.conversation.sessions import SessionWindow
+    token = set_hermes_home_override(home)
+    try:
+        scope = profile_scope(home=home)
+        if store_exists(scope):
+            with open_persistence_reader(home) as db:
+                # One typed read includes hidden, archived and fork rows. The
+                # continuation-only descendants API omits several child kinds.
+                parents = {entry.session.session_id: entry.session.parent_session_id for entry in
+                           db.sessions.search_sessions(window=SessionWindow(limit=None))}
+                owned = set(sessions)
+                children = {}
+                for child, parent in parents.items():
+                    children.setdefault(parent, []).append(child)
+                pending = list(owned)
+                while pending:
+                    for child in children.get(pending.pop(), []):
+                        if child not in owned:
+                            owned.add(child)
+                            pending.append(child)
+                sessions = sorted(owned)
+                if any(db.admissions.list(session_id=session, pending_only=True) for session in sessions):
+                    raise ValueError("Native foreground phone execution is active or unresolved")
+        return sorted(sessions)
+    finally:
+        reset_hermes_home_override(token)
 
 
 def native_cleanup(info):
@@ -474,7 +523,8 @@ def native_cleanup(info):
     if live_gateway_pid_for_home(home) is not None:
         raise ValueError("Hermes gateway is still running; native cleanup refused")
     fresh = native_inventory(info)
-    if fresh["jobs"] != info["jobs"] or fresh["script_paths"] != info["script_paths"]:
+    if (fresh["jobs"] != info["jobs"] or fresh["script_paths"] != info["script_paths"]
+            or fresh["sessions"] != info["sessions"]):
         raise ValueError("Native ownership changed; rerun reset preview")
     token = set_hermes_home_override(home)
     try:
@@ -495,6 +545,7 @@ def native_cleanup(info):
         scope = profile_scope(home=home)
         if info["sessions"] and store_exists(scope):
             with open_persistence(scope) as db:
+                _persist_foreground_cleanup(home, info.get("foreground_sessions", []), db)
                 for root in info["sessions"]:
                     if db.sessions.get(root) is None:
                         continue
@@ -507,6 +558,30 @@ def native_cleanup(info):
     finally:
         reset_hermes_home_override(token)
     return {"ok": True}
+
+
+def _persist_foreground_cleanup(home, sessions, native):
+    """Keep proven ownership if a later guarded delete fails after orphaning."""
+    if not sessions:
+        return
+    path = safe_path(home / "hfp-phone/callers.sqlite3")
+    with sqlite3.connect(path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        roots = {row[0] for row in db.execute("SELECT root_id FROM foreground_requests")}
+        known = dict(db.execute("SELECT session_id,root_id FROM foreground_members"))
+        for session in sessions:
+            current, seen = session, set()
+            while current not in roots and current not in known:
+                if not current or current in seen:
+                    raise ValueError("Foreground native ownership changed before cleanup")
+                seen.add(current)
+                row = native.sessions.get(current)
+                current = row.parent_session_id if row is not None else None
+            root = current if current in roots else known[current]
+            if root not in roots:
+                raise ValueError("Foreground native ownership changed before cleanup")
+            db.execute("INSERT OR IGNORE INTO foreground_members(session_id,root_id) VALUES (?,?)", (session, root))
+            known[session] = root
 
 
 def strip_env(path):
@@ -678,7 +753,7 @@ def perform_reset(repo, home, launcher, *, apply=False, keep_config=False, _lock
             _before_cleanup()
         # Repeat ledger discovery after shutdown to catch last-moment admissions.
         for info in plan["profiles"]:
-            fresh = profile_inventory(Path(info["home"]))
+            fresh = managed(launcher, info["home"], "inventory", profile_inventory(Path(info["home"])))
             if fresh["active"] or any(fresh[k] != info[k] for k in ("sessions", "job_ids", "scripts")):
                 raise ValueError("Phone work changed during shutdown; services remain stopped; rerun reset")
             managed(launcher, info["home"], "cleanup", info)

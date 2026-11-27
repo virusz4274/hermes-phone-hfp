@@ -83,6 +83,56 @@ def test_callback_resolves_bound_number_and_has_one_native_executor(plugin):
     assert invoke(plugin, 'hfp_phone_schedule_call', {'purpose': 'Meeting', 'delay_minutes': 2}, sid='owner-chat').get('error')
 
 
+@pytest.mark.parametrize('delivery', ['gateway', 'call', 'both'])
+def test_foreground_scheduling_keeps_caller_scope_and_direct_receipt_without_run_accessor(plugin, monkeypatch, delivery):
+    from contextlib import contextmanager
+
+    bridge = plugin[3]
+    root = 'hfp-fg-schedule'
+    bridge.store.bind(session_id=root, call_id='call', profile='default',
+                      number='+919876543210', policy={'admin': True}, ttl=300)
+    bridge.foreground.allocate(root, 'hfp-admin')
+    bridge.foreground.claim(root, 'schedule-foreground', {'session_id': root, 'input': 'Save the requested reminder'})
+    bridge.foreground.admitted(root, 'run_foreground')
+    native = SimpleNamespace(
+        scope=SimpleNamespace(name='default'),
+        sessions=SimpleNamespace(get=lambda sid: SimpleNamespace(parent_session_id=None) if sid == root else None),
+        admissions=SimpleNamespace(list=lambda **kwargs: [SimpleNamespace(
+            principal_id='api', request_id='run_foreground', status='started')]),
+    )
+
+    @contextmanager
+    def reader(*args, **kwargs):
+        yield native
+
+    def forbidden_receipt(*args):
+        pytest.fail('foreground results must not write a persistent native-task receipt')
+
+    monkeypatch.setattr('hfp_mcp.hermes_sessions.native_db', reader)
+    monkeypatch.setattr('hfp_mcp.hermes_bridge.current_run_id', lambda:
+        pytest.fail('foreground scheduling must not require the missing admitted-run accessor'))
+    bridge.tasks = SimpleNamespace(registry=SimpleNamespace(schedule_receipt=forbidden_receipt))
+    result = invoke(plugin, 'hfp_phone_schedule_reminder', {
+        'purpose': 'Owner requested reminder', 'delay_minutes': 5, 'delivery': delivery,
+        'request_id': 'foreground-schedule-' + delivery,
+    }, sid=root)
+    assert result['ok'] is True
+    assert result['delivery'] == delivery
+    assert plugin[2] and not plugin[1]
+    assert not bridge.store.tasks.rows()
+    if delivery != 'gateway':
+        row = bridge.workflows.store.rows()[0]
+        assert row['authority']['kind'] == 'caller'
+        assert row['authority']['caller_id'] == bridge.store.binding('hfp-admin')['caller_id']
+    count = len(plugin[2])
+    bridge.store.revoke('hfp-admin')
+    denied = invoke(plugin, 'hfp_phone_schedule_reminder', {
+        'purpose': 'No longer authorized', 'delay_minutes': 5, 'delivery': delivery,
+    }, sid=root)
+    assert denied.get('error')
+    assert len(plugin[2]) == count
+
+
 def test_missing_gateway_refuses_request_without_claiming_schedule_success(plugin, monkeypatch):
     monkeypatch.setattr('hfp_mcp.hermes_compat.gateway_destination', lambda: (_ for _ in ()).throw(ValueError('No gateway home')))
     result = invoke(plugin, 'hfp_phone_schedule_call', {'purpose': 'Meeting', 'delay_minutes': 2})

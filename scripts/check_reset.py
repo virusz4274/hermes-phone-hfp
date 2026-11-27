@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 
 def exercise(home):
@@ -25,10 +26,12 @@ def exercise(home):
     import yaml
     from cron.jobs import create_job, get_job, list_jobs
     from hermes_constants import get_hermes_home
-    from persistence.conversation.sessions import NewSession
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+    from persistence.conversation.messages import NewMessage
     from hfp_mcp.caller_context import CallerStore
     from hfp_mcp.hermes_sessions import create, native_db
     from hfp_mcp.phone_workflows import NativePhoneJobs, WorkflowStore
+    from hfp_mcp.foreground import ForegroundRequests
     from setup.reset import (
         native_cleanup, native_inventory, native_remove_plugins, profile_inventory,
     )
@@ -86,14 +89,60 @@ def exercise(home):
         root = callers.manage("offline-reset-conversation", "hfp-reset-probe")
         create(callers, root, "default")
         unrelated_session = "unrelated-reset-probe-session"
+        foreground_root = "hfp-fg-" + uuid.uuid4().hex
+        foreground_branch = "unobserved-branch-" + uuid.uuid4().hex
+        foreground_child = "unobserved-delegate-" + uuid.uuid4().hex
+        callers.bind(session_id=foreground_root, call_id="offline-reset", profile="default",
+            number="+12025550123", policy={"admin": True}, ttl=60)
+        ForegroundRequests(callers, "default").allocate(foreground_root, "hfp-reset-probe")
         with native_db(callers) as db:
             db.sessions.create(NewSession(unrelated_session, "cli", profile_name="default"))
+            db.messages.append(unrelated_session, NewMessage("user", "Preserve unrelated native history"))
             assert db.sessions.get(root) is not None
             unrelated_before = db.sessions.get(unrelated_session)
+            unrelated_messages = tuple(db.messages.read_conversation(unrelated_session))
+            db.sessions.create(NewSession(foreground_root, "api_server", profile_name="default"))
+            db.sessions.create(NewSession(foreground_branch, "tool", parent_session_id=foreground_root,
+                lineage_kind=SessionLineageKind.BRANCH, profile_name="default"))
+            db.sessions.create(NewSession(foreground_child, "subagent", parent_session_id=foreground_branch,
+                lineage_kind=SessionLineageKind.DELEGATE, profile_name="default"))
+            for session in (foreground_root, foreground_branch, foreground_child):
+                db.messages.append(session, NewMessage("user", "Discard owned foreground history"))
+            epoch = db.runtime.begin_epoch(instance_id="offline-reset-foreground")
+            child_admission, _ = db.admissions.admit(epoch=epoch, principal_id="api",
+                session_id=foreground_child, request_id="reset-probe-unobserved-child",
+                payload={"text": "Synthetic pending child; never execute"})
+
+        # No authorization hook observed these children: reset must prove their
+        # ownership from the native graph rather than only the member cache.
+        assert callers.db.execute("SELECT session_id FROM foreground_members").fetchall() == [(foreground_root,)]
+        assert profile_inventory(home)["foreground_sessions"] == [foreground_root]
+        try:
+            native_inventory(profile_inventory(home))
+        except ValueError as exc:
+            assert "foreground phone execution" in str(exc)
+        else:
+            raise AssertionError("reset accepted a pending admission on an unobserved native child")
+        assert callers.db.execute("SELECT session_id FROM foreground_members").fetchall() == [(foreground_root,)]
+        assert owned_script.is_file() and provider_env.read_bytes() == original_env
+        with native_db(callers) as db:
+            claimed = db.admissions.claim(epoch=epoch, session_id=foreground_child)
+            assert claimed and claimed.admission_id == child_admission.admission_id
+        try:
+            native_inventory(profile_inventory(home))
+        except ValueError as exc:
+            assert "foreground phone execution" in str(exc)
+        else:
+            raise AssertionError("reset accepted an executing unobserved native child")
+        assert callers.db.execute("SELECT session_id FROM foreground_members").fetchall() == [(foreground_root,)]
+        with native_db(callers) as db:
+            db.admissions.settle(epoch=epoch, admission_id=claimed.admission_id,
+                                 generation=claimed.generation, outcome="completed")
 
         info = native_inventory(profile_inventory(home))
         assert info["active"] is False and info["plugins"] == []
-        assert info["sessions"] == [root]
+        assert set(info["sessions"]) == {root, foreground_root, foreground_branch, foreground_child}
+        assert set(info["foreground_sessions"]) == {foreground_root, foreground_branch, foreground_child}
         assert info["job_ids"] == [owned_job["id"]]
         assert info["jobs"] == [{"id": owned_job["id"], "script": owned_job["script"]}]
         assert [item["path"] for item in info["script_paths"]] == [str(owned_script)]
@@ -105,7 +154,10 @@ def exercise(home):
                 assert {job["id"] for job in list_jobs(include_disabled=True)} == {unrelated_job["id"]}
             with native_db(callers, read_only=True) as db:
                 assert db.sessions.get(root) is None
+                for session in (foreground_root, foreground_branch, foreground_child):
+                    assert db.sessions.get(session) is None
                 assert db.sessions.get(unrelated_session) == unrelated_before
+                assert tuple(db.messages.read_conversation(unrelated_session)) == unrelated_messages
             assert not owned_script.exists()
             assert unrelated_script.read_bytes() == original_script
             assert provider_env.read_bytes() == original_env
@@ -140,7 +192,8 @@ def exercise(home):
     finally:
         workflows.close()
         callers.close()
-    print("PASS: native reset removes only owned paused jobs, sessions, and generated scripts; "
+    print("PASS: native reset refuses pending/executing unobserved foreground descendants, then removes "
+          "their settled branch/delegate history and only owned paused jobs, sessions, and generated scripts; "
           "preserves unrelated native state, shared configuration, provider environment, and ownership ledgers; "
           "repeat cleanup is safe. No scheduler, calls, messages, or external connections.")
 

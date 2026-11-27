@@ -102,11 +102,16 @@ class PhoneConversation:
             "generated audio was certainly heard.\n" + json.dumps(recent, ensure_ascii=False) +
             ("\nNative task snapshot (use hermes_task status before reporting current progress): " + json.dumps(self.tasks, ensure_ascii=False)
              if self.controller.native_tasks_available else
+             "\nForeground Hermes requests are available one at a time while this call remains active. "
+             "Wait for ask_hermes results; background continuation and parallel native tasks are unavailable."
+             if self.controller.foreground_requests_available else
              "\nHermes task delegation is unavailable for this call. Do not start or claim completion of external work.") +
             "\nSession reset receipt: " + json.dumps(self.reset_receipt, ensure_ascii=False))
 
     def busy(self):
-        return (self.task is not None and not self.task.done()) or any(t["status"] not in TERMINAL for t in self.tasks)
+        return (self.controller._foreground_request is not None
+                or (self.task is not None and not self.task.done())
+                or any(t["status"] not in TERMINAL for t in self.tasks))
 
     def voice_ready(self, generation):
         if generation == self.generation:
@@ -214,6 +219,7 @@ class PhoneConversation:
             await asyncio.sleep(0.2)
 
     async def cancel(self):
+        await self.controller.cancel_request()
         if self.task and not self.task.done():
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
@@ -360,6 +366,7 @@ class PhoneConversation:
 
     async def close(self):
         self.closed = True
+        await self.controller.cancel_request()
         # The gateway observes parent-call revocation and stops only call-bound
         # work. Continued tasks keep their separately bounded authorization.
         for task in [self.observer, self.task, *self.notifications]:

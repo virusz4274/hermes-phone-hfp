@@ -19,8 +19,10 @@ The checkout includes the daemon, plugin, host setup and examples. See
 
 The current Hermes integration uses typed persistence APIs. Installation does not
 apply a core patch. Gemini conversation, notes/history, and scheduling can work
-without the deferred run identity API; delegation, background tasks, classic
-voice, and agent follow-up decisions remain disabled when it is unavailable.
+without the deferred run identity API. Foreground `ask_hermes` uses a fresh,
+single-use native execution session while the call stays active. Background
+tasks, classic voice, and agent follow-up decisions remain disabled without
+exact run identity.
 Update the daemon and plugin together so both understand these capability flags.
 
 ## 1. Prerequisites

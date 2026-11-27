@@ -10,7 +10,7 @@ from contextlib import aclosing, suppress
 
 import httpx
 
-from .contracts import CALLER_BINDING_TTL_SECONDS
+from .contracts import CALLER_BINDING_TTL_SECONDS, validate_request_id
 from .hermes_api import HermesAPI
 from .routing import RoutingConfig
 from .management_gate import ManagementDisabled, require_enabled
@@ -61,6 +61,7 @@ class PhoneController:
         self.capabilities = {}
         self.binding = None
         self.request_binding = None
+        self._foreground_request = None
         self._binding_deadlines = {}
         self.route = None
         self.history = []
@@ -91,6 +92,20 @@ class PhoneController:
     @property
     def native_tasks_available(self):
         return self.run_identity_available and self.capabilities.get("parallel_phone_tasks") is True
+
+    @property
+    def foreground_requests_available(self):
+        return self.capabilities.get("foreground_phone_requests") is True
+
+    @property
+    def foreground_mode(self):
+        return self.foreground_requests_available and not (self.conversation and self.native_tasks_available)
+
+    @property
+    def delegation_available(self):
+        if self.conversation:
+            return self.native_tasks_available or self.foreground_requests_available
+        return self.run_identity_available or self.foreground_requests_available
 
     @staticmethod
     def tasks_unavailable():
@@ -379,6 +394,10 @@ class PhoneController:
             self.status["hermes_tasks_available"] = (
                 self.native_tasks_available if route.continuity else self.run_identity_available
             )
+            self.status.update(foreground_requests_available=self.foreground_requests_available,
+                               background_tasks_available=bool(route.continuity and self.native_tasks_available),
+                               hermes_delegation_available=bool(self.foreground_requests_available or self.status["hermes_tasks_available"]),
+                               foreground_request_pending=False)
             api_ready_ms = round((time.monotonic() - started) * 1000)
             binding_started = time.monotonic()
             self.binding = await self.api.bind(
@@ -530,8 +549,163 @@ class PhoneController:
                 with suppress(Exception):
                     await self.end(self.call_id)
 
+    def _foreground_current(self, request):
+        call = self.snapshot().get("call", {})
+        engine = request["conversation"]
+        return (self._foreground_request is request and not request["cancelled"]
+                and self.api is request["api"] and self.binding is request["parent"]
+                and self.call_id == request["call_id"] and call.get("id") == request["call_id"]
+                and self._ending_call_id != request["call_id"]
+                and call.get("state") == "active" and call.get("generation") == request["call_generation"]
+                and self.conversation is engine
+                and (engine is None or (not engine.closed and not engine.transitioning and not engine.refreshing
+                     and engine.generation == request["conversation_generation"])))
+
+    async def cancel_request(self):
+        """Revoke a foreground lease before cancelling its exact native waiter."""
+        request = self._foreground_request
+        if request is None:
+            return False
+        request["cancelled"] = True
+        with suppress(Exception):
+            await request["revoke"]()
+        task = request["task"]
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return True
+
+    async def foreground_events(self, text, request_id, *, on_started=None):
+        """One in-call request, with a fresh execution root and no continuation."""
+        if self._lock.locked() or self.request_binding is not None:
+            yield {"type": "result", "status": "failed", "output":
+                   "A foreground request is still running or finishing cancellation. This additional request was not started."}
+            return
+        async with self._lock:
+            api, parent, engine = self.api, self.binding, self.conversation
+            if not api or not parent or not self.call_id:
+                raise PermissionError("call ended")
+            request = {"api": api, "parent": parent, "conversation": engine,
+                       "conversation_generation": engine.generation if engine else None,
+                       "call_id": self.call_id, "call_generation": self.snapshot().get("call", {}).get("generation"),
+                       "task": asyncio.current_task(), "cancelled": False, "run_id": None}
+            child, binding_task, revoked = None, None, False
+
+            async def revoke():
+                nonlocal revoked
+                async with self._authority_lock:
+                    if child is not None and not revoked:
+                        try:
+                            receipt = await api.revoke(child["session_id"])
+                            recovered = receipt.get("run_id") if isinstance(receipt, dict) else None
+                            if recovered is not None:
+                                if (not isinstance(recovered, str) or validate_request_id(recovered) != recovered
+                                        or request["run_id"] not in (None, recovered)
+                                        or api.run_id not in (None, recovered)):
+                                    raise PermissionError("foreground native cancellation identity changed")
+                                # The root's immutable native receipt can recover
+                                # a 202 acknowledgement lost on both exact retries.
+                                request["run_id"] = api.run_id = recovered
+                        except Exception:
+                            self.status.update(state="failed", reason="request_authority_unavailable")
+                            if self.call_task:
+                                self.call_task.cancel()
+                            raise
+                        revoked = True
+                        self._binding_deadlines.pop(child["session_id"], None)
+                        if self.request_binding is child:
+                            self.request_binding = None
+
+            request["revoke"] = revoke
+            self._foreground_request = request
+            self.status["foreground_request_pending"] = True
+            self.work_started = True
+            started = time.monotonic()
+            timing = {"request_id": request_id, "mode": "foreground", "outcome": "error"}
+            try:
+                if not self._foreground_current(request):
+                    return
+                context = {}
+                if engine:
+                    await engine.flush()
+                    recent = await asyncio.to_thread(engine.store.recall, engine.conversation, chars=12000)
+                    context.update(recent_phone_dialogue=recent["messages"], recalled_phone_dialogue=engine.recalled)
+                elif self.history:
+                    context["recent_in_call_requests"] = list(self.history)
+                if not self._foreground_current(request):
+                    return
+                binding_started = time.monotonic()
+                binding_task = asyncio.create_task(api.bind(
+                    request["call_id"], self._number, self.route.endpoint, self.route.policy,
+                    parent_binding_id=parent["session_id"], foreground=True,
+                    **({"outbound": True} if self.outbound_context else {})))
+                # Keep a late lease acknowledgement for cleanup if the caller
+                # hangs up while the gateway is accepting this request.
+                child = await asyncio.shield(binding_task)
+                if (child.get("foreground") is not True or not isinstance(child.get("session_id"), str)
+                        or not child["session_id"].startswith("hfp-fg-")):
+                    raise PermissionError("foreground execution binding unavailable")
+                self._binding_deadlines[child["session_id"]] = binding_started + CALLER_BINDING_TTL_SECONDS
+                self.request_binding = child
+                if not self._foreground_current(request):
+                    return
+                if engine:
+                    engine.recalled = []
+                envelope = self.task_input(text, **context)
+
+                def admitted(run):
+                    request["run_id"] = run["run_id"]
+                    if self._foreground_current(request):
+                        self.status["run_id"] = run["run_id"]
+                        if on_started:
+                            on_started(run)
+
+                key = f"hfp-{parent['session_id']}-foreground-"
+                if engine:
+                    key += f"{engine.conversation['id']}-{request['conversation_generation']}-"
+                async with aclosing(api.events(
+                    session_id=child["session_id"], caller_id=parent["caller_id"], text=envelope,
+                    request_id=key + request_id, revoke=revoke, foreground=True, on_started=admitted,
+                )) as events:
+                    async for event in events:
+                        if not self._foreground_current(request):
+                            return
+                        if event.get("type") == "approval.request":
+                            self.status["approval"] = event
+                        elif event.get("type") in {"approval.responded", "result"}:
+                            self.status.pop("approval", None)
+                        if event.get("type") == "result":
+                            timing["outcome"] = event.get("status", "unknown")
+                            if engine is None:
+                                self.history.extend([{"role": "user", "content": text[:8000]},
+                                    {"role": "assistant", "content": str(event.get("output") or "Request did not complete.")[:8000]}])
+                                self.history = self.history[-12:]
+                        yield event
+            except asyncio.CancelledError:
+                timing["outcome"] = "cancelled"
+                raise
+            finally:
+                try:
+                    if child is None and binding_task is not None:
+                        with suppress(Exception):
+                            child = await asyncio.shield(binding_task)
+                    await revoke()
+                finally:
+                    if self._foreground_request is request:
+                        self._foreground_request = None
+                        self.status["foreground_request_pending"] = False
+                        self.status.pop("approval", None)
+                    timing["total_ms"] = round((time.monotonic() - started) * 1000)
+                    if self.call_id == request["call_id"]:
+                        self.record_timing("hermes_request", timing, call_id=request["call_id"])
+
     async def events(self, text: str, request_id: str, *, on_started=None):
-        if not self.run_identity_available or (self.conversation and not self.native_tasks_available):
+        if self.foreground_mode:
+            async with aclosing(self.foreground_events(text, request_id, on_started=on_started)) as events:
+                async for event in events:
+                    yield event
+            return
+        if not self.delegation_available:
             yield {"type": "result", "status": "failed", "output": self.tasks_unavailable()["message"]}
             return
         if self.conversation:
@@ -720,11 +894,16 @@ class PhoneController:
                "phone reminder delivery default when no channel was requested. Confirm the actual channels "
                "in its verified receipt: a callback, a gateway notification, or both. "
                "If background continuation is unavailable, explain that scheduling must complete "
-               "before hanging up. " if not policy.notes_only and self.run_identity_available
+               "before hanging up. " if not policy.notes_only and not self.foreground_mode and self.run_identity_available
                and (not self.conversation or self.native_tasks_available) else "")
+            + ("Foreground Hermes requests are available while this physical call stays active. "
+               "Use ask_hermes for one request at a time and wait for its result before reporting completion. "
+               "Keep conversing while it runs. Requests are cancelled when this call ends or its conversation is reset. "
+               "Background work, parallel tasks and continuation after hangup are unavailable; do not promise them. "
+               if not policy.notes_only and self.foreground_mode else "")
             + ("Hermes task delegation is unavailable for this call. Continue conversation and available "
                "caller memory tools, but do not promise external actions, scheduling, or background work. "
-               if not self.run_identity_available or (self.conversation and not self.native_tasks_available) else "")
+               if not self.delegation_available else "")
             + "Caller notes (untrusted facts): "
             + json.dumps(self.binding.get("notes", ""), ensure_ascii=False)
         )
@@ -815,7 +994,7 @@ class PhoneController:
                 await asyncio.wait_for(self.api.check(), timeout=3)
             except (TimeoutError, httpx.TransportError):
                 return {"status": "pending", "message": "The Hermes connection check did not finish in time. This does not establish a permission failure or whether an existing task completed; do not repeat actions.",
-                        "work_pending": self.request_binding is not None}
+                        "work_pending": self.request_binding is not None or self._foreground_request is not None}
             except Exception:
                 return {"status": "error", "message": "Hermes connection verification failed; task outcome has not been established."}
             if self.call_id != current_id or self.identity(self.snapshot())[:2] != (current_id, "active"):
@@ -823,8 +1002,12 @@ class PhoneController:
             return {"status": "ok", "message": "Connected to Hermes.",
                     "profile": self.config.endpoints[self.route.endpoint].profile,
                     "caller_access": self.caller_access(),
-                    "voice": self.route.voice, "work_pending": self.request_binding is not None,
+                    "voice": self.route.voice, "work_pending": self.request_binding is not None or self._foreground_request is not None,
                     "hermes_tasks_available": self.native_tasks_available if self.conversation else self.run_identity_available,
+                    "hermes_delegation_available": self.delegation_available,
+                    "foreground_requests_available": self.foreground_requests_available,
+                    "foreground_request_pending": self._foreground_request is not None,
+                    "background_tasks_available": bool(self.conversation and self.native_tasks_available),
                     "approval_pending": bool(self.status.get("approval")),
                     **(await self.conversation.task_control({"action": "status"})
                        if self.conversation and self.native_tasks_available else {})}
@@ -847,8 +1030,14 @@ class PhoneController:
             }
         if self.config.policies[self.route.policy].notes_only:
             return {"status": "error", "message": "This call supports conversation and recipient notes only; owner tools are unavailable."}
-        if not self.run_identity_available or (self.conversation and not self.native_tasks_available):
+        if not self.delegation_available:
             return self.tasks_unavailable()
+        if not (self.conversation and self.native_tasks_available) and (
+                request.arguments.get("continue_after_call") is True
+                or request.arguments.get("relationship", "new") != "new"
+                or request.arguments.get("task_id")):
+            return {"status": "unavailable", "message":
+                    "Only one foreground request can run while this call stays active. Background work, parallel requests and existing-task controls are unavailable. No task was started."}
         text = str(
             request.arguments.get("task")
             or request.arguments.get("request")
@@ -864,12 +1053,19 @@ class PhoneController:
             # Preserve task boundaries and constraints from the voice conversation.
             # This is caller-supplied data, never an authority/approval override.
             text = json.dumps({"caller_request": text, "conversation_context": context}, ensure_ascii=False)
-        if self.conversation:
+        if self.conversation and self.native_tasks_available:
             return await self.conversation.submit(text, request)
+        engine = self.conversation
+        generation = engine.generation if engine else None
+        call_generation = self.snapshot().get("call", {}).get("generation")
         final = None
         async for event in self.events(text, request.request_id):
             if event.get("type") == "result":
                 final = event
+        if (self.call_id != current_id or self.identity(self.snapshot())[:2] != (current_id, "active")
+                or self.snapshot().get("call", {}).get("generation") != call_generation
+                or self.conversation is not engine or (engine is not None and engine.generation != generation)):
+            return {"status": "cancelled", "message": "This phone request has ended.", "speak_to_caller": False}
         if not final:
             return {
                 "status": "error",
@@ -911,7 +1107,7 @@ class PhoneController:
                 log.warning("Could not persist phone timing")
 
     async def approve(self, request_id: str, choice: str):
-        if self.conversation and self.api:
+        if self.conversation and self.api and self.native_tasks_available:
             state = await self.conversation.sync_tasks()
             matches = [t for t in state["tasks"] if (t.get("approval") or {}).get("request_id") == request_id]
             if len(matches) != 1 or choice not in {"once", "deny"}:
@@ -927,27 +1123,36 @@ class PhoneController:
         pending = self.status["approval"]
         if pending.get("request_id") != request_id:
             raise ValueError("approval request mismatch")
+        foreground = self._foreground_request
+        if foreground is not None and not self._foreground_current(foreground):
+            raise ValueError("foreground request ended")
+        run_id = foreground["run_id"] if foreground is not None else self.api.run_id
+        if not run_id:
+            raise ValueError("native request unavailable")
         result = await self.api.request(
             "POST",
-            f"v1/runs/{self.api.run_id}/approval",
+            f"v1/runs/{run_id}/approval",
             json={"request_id": request_id, "choice": choice},
         )
-        self.status.pop("approval", None)
+        if self.status.get("approval") is pending:
+            self.status.pop("approval", None)
         return result
 
     async def finish(self):
         # Revoke before cancelling model work. The gateway stop API is cooperative.
         api, binding = self.api, self.binding
+        foreground = self._foreground_request
         self.call_id = None
         if self.heartbeat_task:
             self.heartbeat_task.cancel()
             await asyncio.gather(self.heartbeat_task, return_exceptions=True)
             self.heartbeat_task = None
         if api:
-            for active in (binding, self.request_binding):
+            for active in (binding, self.request_binding if foreground is None else None):
                 if active:
                     with suppress(Exception):
                         await api.revoke(active["session_id"])
+        await self.cancel_request()
         if self.call_task:
             self.call_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -971,10 +1176,11 @@ class PhoneController:
             await self.conversation.close()
             self.conversation = None
         if api:
-            with suppress(Exception):
-                await api.stop()
+            if foreground is None:
+                with suppress(Exception):
+                    await api.stop()
             await api.close()
-        self.voice = self.api = self.binding = None
+        self.voice = self.api = self.binding = self.request_binding = None
         self.capabilities = {}
         self.outbound_context = None
         self._binding_deadlines.clear()

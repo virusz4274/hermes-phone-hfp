@@ -33,10 +33,14 @@ check against that Hermes checkout:
 ```
 
 This isolated check covers plugin registration, typed session persistence,
-compression lineage/deletion, native phone workflow APIs, and refusal of
-identity-dependent execution when exact identity is missing. Canonical run
+compression lineage/deletion, native phone workflow APIs, isolated foreground
+Runs execution, and refusal of background/reusable-session execution when exact
+identity is missing. The foreground probe uses real canonical admission,
+execution scopes and LLM/tool hook dispatch with a deterministic runner body;
+it checks descendant lineage, idempotent replay, terminal/late workers, physical
+hangup, revocation and native cancellation. Canonical exact-run accessor
 identity verification is explicitly reported as `SKIP` while `COMPAT-02` remains
-deferred; a passing storage/scheduling check does not claim delegation works.
+deferred; this skip does not disable the separately verified foreground path.
 It blocks external connections and does not place calls or send messages. It does
 not establish live model quality or delivery behavior.
 

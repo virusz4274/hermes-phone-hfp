@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Restore foreground `ask_hermes` on the current Hermes runtime without a core
+  patch. Keep each request in a single-use native session tied to the active
+  call, check native admission and descendant lineage before LLM/tool use, and
+  revoke on completion, cancellation, hangup or session reset. Background and
+  reusable-session execution still require the deferred exact run identity API.
+- Include foreground native sessions in reset ownership and refuse lifecycle
+  changes while their admissions remain active or unresolved.
 - Keep the public install command's lock across privileged environment
   preparation without reacquiring a competing lock. Preserve exclusion until
   the last installer process exits, including interrupted parent commands.

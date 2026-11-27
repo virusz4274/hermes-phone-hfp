@@ -7,7 +7,7 @@ establish support for every Bluetooth adapter or handset.
 | --- | --- | --- |
 | Daemon Python | 3.11–3.13 | Host-based venv with matching distro D-Bus/GLib bindings; updates retain the recorded interpreter unless `--python` is explicit |
 | Portable plugin Python | 3.11–3.14 | Package checks cover 3.13/3.14; local validation includes fresh Python 3.14 installation |
-| Hermes | `c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` (`v0.23.4` main) | Typed persistence and native scheduling verified in an isolated managed runtime; exact admitted-run identity remains unavailable |
+| Hermes | `c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` (`v0.23.4` main) | Typed persistence, native scheduling and isolated foreground execution verified in a managed runtime; exact admitted-run accessor remains unavailable |
 | MCP SDK | 1.x, >=1.27 | Daemon extra only; MCP 2 renamed FastMCP and is not a daemon target |
 | Bluetooth host | Debian-family Linux, systemd; Raspberry Pi OS Bookworm/Trixie | Installer targets; fresh-machine validation is required on each platform |
 | Phone / Bluetooth controller | HFP Audio Gateway + SCO over HCI | No universal handset/adapter claim; publish results with model and OS versions |
@@ -34,8 +34,9 @@ interpreter, not Hermes's interpreter. There is no automatic Python download.
 
 `hfp-mcp doctor` checks each configured endpoint's authentication, bridge secret,
 profile identity and Runs API capabilities. Conversation history requires compatible
-native sessions. Parallel tasks and Hermes delegation additionally require exact
-admitted-run identity. The doctor reports a warning for unavailable delegation,
+native sessions. Foreground requests require compatible native session authority,
+typed lineage and admission readers. Parallel/background tasks additionally require
+exact admitted-run identity. The doctor reports a warning for unavailable features,
 or an error when a configured primary classic voice route cannot run. Compaction
 is optional and produces an explicit error
 on unsupported runtimes. A passing local prerequisite check is not a live provider
@@ -50,6 +51,30 @@ check does not establish provider summarization quality. Native phone jobs use
 `cron.jobs.use_cron_store` and the profile home context, rather than the scheduler's
 private profile-scope helper.
 
+### Foreground Hermes requests
+
+On the current target, Gemini can use `ask_hermes` to pass an instruction to
+Hermes and return its result while the physical call stays active. Only one
+foreground request is admitted per call at a time. The voice conversation stays
+usable while Hermes works, and actions retain the caller's policy and normal
+approvals. Notes-only callers cannot start agent execution.
+
+Each request gets a fresh native session with one immutable idempotent admission.
+Before every LLM/tool step, the bridge verifies the original native admission is
+still started, the session or delegate/compression descendant belongs to that
+root, and both the request lease and physical call binding remain live. It never
+rebinds that root to a later request. Missing or ambiguous evidence denies use.
+Completion, cancellation, hangup and confirmed conversation reset revoke the
+request; native cancellation is cooperative and cannot undo an action already
+performed. Retained phone dialogue remains separate from the execution session
+and is supplied as untrusted context.
+
+The bridge advertises `foreground_phone_requests` independently of exact run
+identity. Old or incompatible bridges that omit this flag keep `ask_hermes`
+unavailable. This compatibility path needs no Hermes core patch. It does not
+enable independent parallel requests, persistent task controls or continuation
+after hangup. Upgrade the daemon and plugin together.
+
 ### Deferred run identity
 
 The current Hermes target has no accessor for the exact admitted Runs request.
@@ -63,9 +88,11 @@ With that accessor unavailable:
 - Gemini conversation, caller notes, retained dialogue/recall, native session
   reset/delete/compaction, and native scheduling remain available subject to
   their ordinary permissions and prerequisites.
-- `ask_hermes`, parallel/background tasks, and agent-based follow-up decisions
-  are unavailable. Their tools are omitted from Gemini's declarations, and
-  authenticated direct task/run submissions are rejected before native admission.
+- Foreground `ask_hermes` is available when `foreground_phone_requests` is true,
+  using the separate authority checks above. Reusable-session delegation,
+  parallel/background tasks and agent-based follow-up decisions remain
+  unavailable. Persistent task controls are omitted from Gemini's declarations;
+  unsupported direct task/run submissions are rejected before native admission.
 - Classic voice and Gemini-to-classic fallback are unavailable because classic
   responses require Hermes agent execution. A primary classic route is rejected
   before the phone is answered.
@@ -73,10 +100,10 @@ With that accessor unavailable:
   requires an agent decision requests owner review without starting a decision
   run or claiming objective completion.
 
-The bridge advertises `conversation_sessions` independently of
+The bridge advertises `conversation_sessions` and `foreground_phone_requests` independently of
 `parallel_phone_tasks`, `in_call_delegation`, and `automatic_followup_decisions`.
 `readiness.run_identity` reports the missing interface explicitly. A missing or
-unknown identity capability never enables agent tools.
+unknown identity capability never enables the dependent background/classic tools.
 
 Installation does not patch Hermes core. The old companion run-identity patch is
 historical material, not a requirement for these supported conversation/storage
@@ -88,8 +115,10 @@ Before changing Hermes revisions, rerun
 `python3 scripts/check_hermes.py --hermes /path/to/hermes`. It bootstraps the
 selected managed environment before switching to a disposable, credential-free
 home. The check exercises actual plugin, persistence, and scheduling APIs without
-calls or message delivery. Missing identity verification is reported as `SKIP`,
-separately from the passing checks. Perform relevant hardware and provider
+calls or message delivery. It also verifies foreground canonical admission,
+execution scopes, real LLM/tool hooks, descendants, terminal and late workers,
+revocation and native cancellation without a model. Missing exact-accessor
+verification is reported as `SKIP`, separately from the passing checks. Perform relevant hardware and provider
 acceptance checks separately.
 
 Record hardware results with phone model/OS, controller chipset, host OS/kernel,

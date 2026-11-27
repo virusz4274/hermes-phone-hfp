@@ -114,7 +114,7 @@ def native(installation, monkeypatch):
     site = installation
     events, records = [], {name: {} for name in ("managed-root", "task-root", "followup-root", "unrelated-root")}
     control = {"busy_gateway": False, "fence": True, "guarded_session": None, "active_home": None,
-               "daemon_active": False, "daemon_stop_fails": False, "gateway_pid": None}
+               "daemon_active": False, "daemon_stop_fails": False, "gateway_pid": None, "foreground_pending": {}}
 
     def read_jobs():
         return json.loads((site.home / "cron/jobs.json").read_text())
@@ -151,12 +151,30 @@ def native(installation, monkeypatch):
             raise RuntimeError("native session write guarded")
         events.append(("remove-session", root))
         del records[root]
+        if control.get('orphan_on_delete'):
+            for row in records.values():
+                if row.get('parent_session_id') == root:
+                    row['parent_session_id'] = None
         return [root]
 
     @contextmanager
     def open_persistence(scope):
         assert scope.profile_dir == site.home
-        yield SimpleNamespace(sessions=SimpleNamespace(get=records.get, delete=delete_session), scope=scope)
+        def search_sessions(*, window):
+            return [SimpleNamespace(session=SimpleNamespace(session_id=key, parent_session_id=value.get('parent_session_id')))
+                    for key, value in sorted(records.items())]
+        def get_session(key):
+            row = records.get(key)
+            return None if row is None else SimpleNamespace(parent_session_id=row.get('parent_session_id'))
+        yield SimpleNamespace(sessions=SimpleNamespace(get=get_session, delete=delete_session,
+                                                      search_sessions=search_sessions), scope=scope,
+                              admissions=SimpleNamespace(list=lambda *, session_id, pending_only:
+                                  control['foreground_pending'].get(session_id, [])))
+
+    @contextmanager
+    def open_reader(home):
+        with open_persistence(SimpleNamespace(profile_dir=home)) as db:
+            yield db
 
     def remove_plugin(name):
         events.append(("remove-plugin", name))
@@ -169,7 +187,8 @@ def native(installation, monkeypatch):
     sys.modules["cron"].jobs = jobs_module
     module(monkeypatch, "hermes_constants", set_hermes_home_override=set_home, reset_hermes_home_override=restore_home)
     module(monkeypatch, "persistence_assembly", profile_scope=lambda *, home: SimpleNamespace(profile_dir=home),
-           store_exists=lambda scope: True, open_persistence=open_persistence)
+           store_exists=lambda scope: True, open_persistence=open_persistence, open_persistence_reader=open_reader)
+    module(monkeypatch, "persistence.conversation.sessions", SessionWindow=lambda **kwargs: SimpleNamespace(**kwargs))
     module(monkeypatch, "gateway", __path__=[])
     module(monkeypatch, "gateway.session_ingress_media", native_inputs_root=lambda: site.home / "native-inputs")
     module(monkeypatch, "gateway.status", live_gateway_pid_for_home=lambda home: control["gateway_pid"])
@@ -215,6 +234,88 @@ def test_default_preview_reads_legacy_ledgers_without_mutating_installation(inst
     output = capsys.readouterr().out
     assert "PREVIEW" in output and "--apply" in output
     assert "secret" not in output
+
+
+def add_foreground(site):
+    root = 'hfp-fg-' + 'a' * 32
+    child = 'native-delegate-child'
+    with sqlite3.connect(site.caller_path) as db:
+        db.execute('CREATE TABLE foreground_requests(root_id TEXT PRIMARY KEY,request_key TEXT,fingerprint TEXT,run_id TEXT)')
+        db.execute('CREATE TABLE foreground_members(session_id TEXT PRIMARY KEY,root_id TEXT)')
+        db.execute('INSERT INTO foreground_requests VALUES (?,?,?,?)', (root, 'request', 'fingerprint', 'run_native'))
+        db.executemany('INSERT INTO foreground_members VALUES (?,?)', [(root, root), (child, root)])
+    return root, child
+
+
+def test_reset_discovers_and_removes_owned_foreground_sessions(installation, native):
+    root, child = add_foreground(installation)
+    native.records.update({root: {}, child: {}})
+    before = snapshot(installation.user), snapshot(installation.repo)
+    info = reset.perform_reset(installation.repo, installation.home, 'hermes')
+    assert info['profiles'][0]['foreground_sessions'] == sorted([root, child])
+    assert before == (snapshot(installation.user), snapshot(installation.repo))
+    reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert set(native.records) == {'unrelated-root'}
+
+
+@pytest.mark.parametrize('status', ['queued', 'started', 'unknown'])
+@pytest.mark.parametrize('member', ['root', 'child'])
+def test_unsettled_foreground_admission_blocks_reset_before_mutation(installation, native, status, member):
+    root, child = add_foreground(installation)
+    native.control['foreground_pending'][root if member == 'root' else child] = [SimpleNamespace(status=status)]
+    before = snapshot(installation.user), snapshot(installation.repo)
+    with pytest.raises(ValueError, match='foreground.*active or unresolved'):
+        reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert before == (snapshot(installation.user), snapshot(installation.repo))
+    assert not any(event[0] in {'remove-job', 'remove-session', 'service', 'run'} for event in native.events)
+
+
+def test_foreground_inventory_refuses_unknown_member_ownership(installation, native):
+    root, child = add_foreground(installation)
+    with sqlite3.connect(installation.caller_path) as db:
+        db.execute('UPDATE foreground_members SET root_id=? WHERE session_id=?', ('owner-session', child))
+    with pytest.raises(ValueError, match='member ownership'):
+        reset.profile_inventory(installation.home)
+
+
+def test_foreground_cleanup_discovers_unobserved_native_forks(installation, native):
+    root, child = add_foreground(installation)
+    native.records.update({root: {}, child: {'parent_session_id': root},
+                           'unobserved-fork': {'parent_session_id': root},
+                           'nested-tool-child': {'parent_session_id': 'unobserved-fork'}})
+    info = reset.perform_reset(installation.repo, installation.home, 'hermes')
+    assert set(info['profiles'][0]['foreground_sessions']) == {
+        root, child, 'unobserved-fork', 'nested-tool-child'}
+    reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert set(native.records) == {'unrelated-root'}
+
+
+@pytest.mark.parametrize('status', ['queued', 'started', 'unknown'])
+def test_unobserved_foreground_fork_blocks_reset(installation, native, status):
+    root, _ = add_foreground(installation)
+    native.records.update({root: {}, 'unobserved-fork': {'parent_session_id': root}})
+    native.control['foreground_pending']['unobserved-fork'] = [SimpleNamespace(status=status)]
+    before = snapshot(installation.user), snapshot(installation.repo)
+    with pytest.raises(ValueError, match='foreground.*active or unresolved'):
+        reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert before == (snapshot(installation.user), snapshot(installation.repo))
+    assert not any(event[0] in {'remove-job', 'remove-session', 'service', 'run'} for event in native.events)
+
+
+def test_foreground_cleanup_retains_unobserved_child_ownership_after_failure(installation, native):
+    root, _ = add_foreground(installation)
+    native.records.update({root: {}, 'unobserved-fork': {'parent_session_id': root}})
+    native.control.update(guarded_session='unobserved-fork', orphan_on_delete=True)
+    with pytest.raises(RuntimeError, match='write guarded'):
+        reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert root not in native.records
+    assert native.records['unobserved-fork']['parent_session_id'] is None
+    with sqlite3.connect(installation.caller_path) as db:
+        assert db.execute('SELECT root_id FROM foreground_members WHERE session_id=?',
+                          ('unobserved-fork',)).fetchone() == (root,)
+    native.control['guarded_session'] = None
+    reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert set(native.records) == {'unrelated-root'}
 
 
 def test_apply_removes_exact_native_owners_before_plugin_and_preserves_shared_data(installation, native):

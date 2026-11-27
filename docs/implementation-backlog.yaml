@@ -1055,7 +1055,7 @@ items:
       - Revisit only after the other compatibility and installation work; explicitly deferred by the operator on 2026-11-27.
       - Prefer an upstream accessor carrying the exact admitted API request/run through canonical execution and plugin hooks.
       - Never authorize from a provider request ID, reusable approval route, latest conversation run, or session prefix.
-      - Keep delegation, parallel/background tasks, classic voice and agent follow-up decisions unavailable until propagation and revocation pass on the real native path.
+      - Keep reusable-session delegation, parallel/background tasks, classic voice and agent follow-up decisions unavailable until exact identity propagation and revocation pass on the real native path. Single-use foreground ask_hermes has separate native admission and live-call authority checks.
       - Remove the explicit canonical identity skip only after real verification; do not automatically patch Hermes core during installation.
     acceptance:
     - id: COMPAT-02-A1

@@ -97,6 +97,26 @@ async def test_storage_only_endpoint_preserves_continuity_and_reports_voice_limi
     assert any(c.status == 'error' for c in results) is (voice == 'classic')
 
 
+@pytest.mark.parametrize('foreground', [True, False, None, 'true'])
+@pytest.mark.parametrize('voice', ['gemini_live', 'classic'])
+async def test_foreground_capability_does_not_require_or_enable_background_identity(monkeypatch, endpoint, foreground, voice):
+    def handle(request):
+        if request.url.path == '/v1/capabilities':
+            return httpx.Response(200, json={'features': {key: True for key in REQUIRED}})
+        return httpx.Response(200, json={
+            'version': 1, 'profile': 'default', 'conversation_sessions': True,
+            'foreground_phone_requests': foreground, 'parallel_phone_tasks': False,
+            'readiness': {'run_identity': {'available': False}, 'native': {'compaction': True}},
+        })
+    monkeypatch.setattr(preflight, 'HermesAPI', lambda e: HermesAPI(e, transport=httpx.MockTransport(handle)))
+    checks = await preflight.endpoint_checks('personal', endpoint, [Route('personal', 'admin', voice=voice, continuity=True)])
+    identity = next(check for check in checks if check.name.endswith(':run-identity'))
+    assert identity.status == ('error' if voice == 'classic' else 'warning')
+    assert any(check.name.endswith(':foreground') and check.status == 'ok' for check in checks) is (foreground is True)
+    assert ('caller waits' in identity.detail) is (foreground is True)
+    assert not any(check.name.endswith(':speech') for check in checks)
+
+
 @pytest.mark.parametrize('identity,tasks,continuity,voice,error,speech_check', [
     (False, False, True, 'gemini_live', False, False),
     (False, False, False, 'gemini_live', False, False),

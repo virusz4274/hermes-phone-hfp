@@ -332,7 +332,7 @@ async def exercise():
     assert decision and decision["action"] == "block", decision
     store.revoke("hfp-test")
     assert bridge.before_tool(session_id=root, tool_name="terminal")["action"] == "block"
-    print("SKIP: canonical admitted-run propagation and authorized in-call/follow-up execution (backlog); missing authority refuses tool access")
+    print("SKIP: exact admitted-run accessor for parallel/background tasks and follow-up decisions; isolated foreground requests are verified separately below")
 
     from persistence.conversation.messages import NewMessage
     from persistence.conversation.lineage import CompressionChild
@@ -381,9 +381,11 @@ async def exercise():
     assert json.loads(cronjob(action='pause', job_id=job_id))['success']
     assert not move_reminder(job_id, changed_due + 600)['verified']
     await exercise_cron_profile_isolation(home)
+    await runpy.run_path(str(Path(__file__).with_name("check_foreground.py")))["exercise"](
+        home, bridge, adapter, app)
     store.close()
     print(
-        "PASS: native plugin/auth/persistence/session APIs, unauthorized identity refusal before tools/LLM, non-Telegram default resolution, linked reminder/callback creation/move/cancel, notification claims, separate outcome reporting, reminder read-back and concurrent/nested profile job/execution isolation; no calls or messages sent. Exact admitted-run identity remains deferred."
+        "PASS: native plugin/auth/persistence/session APIs, unauthorized identity refusal before tools/LLM, isolated foreground requests, non-Telegram default resolution, linked reminder/callback creation/move/cancel, notification claims, separate outcome reporting, reminder read-back and concurrent/nested profile job/execution isolation; no calls or messages sent. Exact identity for parallel/background tasks remains deferred."
     )
 
 
