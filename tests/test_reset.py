@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -284,6 +285,52 @@ def test_unmanaged_daemon_listener_refuses_without_any_mutation(installation, na
         reset.perform_reset(installation.repo, installation.home, "hermes", apply=True)
     assert before == (snapshot(installation.user), snapshot(installation.repo))
     assert not any(event[0] in {"service", "run", "remove-job", "remove-session", "remove-plugin"} for event in native.events)
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("http://127.0.0.1:8000/mcp/", "http://127.0.0.1:8000"),
+    ("https://localhost/mcp/", "https://localhost"),
+    ("https://[::1]:8443/mcp", "https://[::1]:8443"),
+])
+def test_lifecycle_accepts_supported_tls_and_trailing_slash_loopback_urls(url, expected):
+    assert reset.daemon_base({"HFP_MCP_DAEMON_URL": url}) == expected
+
+
+@pytest.mark.parametrize("url", [
+    "https://remote.example/mcp", "ftp://localhost/mcp", "http://user:secret@localhost/mcp",
+    "http://:secret@localhost/mcp", "http://localhost/mcp?query=secret",
+    "http://localhost/mcp#fragment", "http://localhost/unrelated",
+])
+def test_lifecycle_refuses_nonlocal_or_ambiguous_daemon_urls(url):
+    with pytest.raises(ValueError, match="supported loopback URL"):
+        reset.daemon_base({"HFP_MCP_DAEMON_URL": url})
+
+
+@pytest.mark.parametrize("url,port", [("https://localhost/mcp/", 443),
+                                      ("https://[::1]:8443/mcp/", 8443),
+                                      ("http://localhost/mcp/", 80)])
+def test_daemon_absence_uses_the_url_protocol_default_port(monkeypatch, url, port):
+    observed = []
+    def refused(address, timeout):
+        observed.append((address, timeout))
+        raise ConnectionRefusedError
+    monkeypatch.setattr(reset.socket, "create_connection", refused)
+    reset.daemon_absent({"HFP_MCP_DAEMON_URL": url})
+    assert observed == [((("::1" if "[::1]" in url else "localhost"), port), 3)]
+
+
+def test_daemon_idle_uses_authenticated_tls_control_paths(monkeypatch):
+    observed = []
+    def response(request, timeout):
+        observed.append((request.full_url, request.get_header("Authorization"), timeout))
+        value = ({"call": {"state": "idle"}} if request.full_url.endswith("/v1/state")
+                 else {"enabled": True, "state": "idle", "scheduled_callbacks": []})
+        return io.StringIO(json.dumps(value))
+    monkeypatch.setattr(reset, "urlopen", response)
+    reset.daemon_idle({"HFP_MCP_DAEMON_URL": "https://localhost/mcp/",
+                       "HFP_MCP_BEARER_TOKEN": "synthetic-token"})
+    assert observed == [("https://localhost/v1/state", "Bearer synthetic-token", 5),
+                        ("https://localhost/v1/phone", "Bearer synthetic-token", 5)]
 
 
 def test_active_task_blocks_preview_without_mutation(installation, native):

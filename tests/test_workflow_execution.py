@@ -58,6 +58,39 @@ async def test_restart_starting_attempt_is_uncertain_without_redial(execution):
     assert not calls
 
 
+async def test_cancelled_execution_joins_dial_task_and_never_replays_call(execution):
+    manager, calls, _, _ = execution
+    started, stopped = asyncio.Event(), asyncio.Event()
+    children = []
+    async def waiting_call(number, request_id, purpose, **kwargs):
+        children.append(asyncio.current_task())
+        calls.append((number, request_id, purpose))
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+    manager.runtime.start_call = waiting_call
+    body = {'endpoint': 'owner', 'callback_id': 'cb-request', 'attempt_id': 'attempt', 'execution_id': 'native'}
+    try:
+        await manager.start(body)
+        await asyncio.wait_for(started.wait(), 1)
+        observer = next(iter(manager.tasks))
+        observer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await observer
+        assert stopped.is_set(), 'dial admission must not outlive its cancelled observer'
+        assert all(child.done() for child in children)
+        assert manager.get('attempt')['status'] == 'uncertain'
+        replay = await manager.start(body)
+        assert replay == {'ok': True, 'status': 'uncertain', 'replayed': True}
+        assert len(calls) == 1
+    finally:
+        for child in children:
+            child.cancel()
+        await asyncio.gather(*children, return_exceptions=True)
+
+
 def test_exact_call_outcome_never_reads_subsequent_call(execution):
     manager, _, state, ledger = execution
     now = time.time()

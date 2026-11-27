@@ -50,6 +50,10 @@ class ATCommandTimeout(ATCommandError):
     """No terminal response arrived before the command deadline."""
 
 
+class ATCommandPreconditionFailed(ATCommandError):
+    """The target changed before any command bytes were queued."""
+
+
 class ATConnectionClosed(ATCommandError):
     """RFCOMM closed while a command was pending."""
 
@@ -136,6 +140,7 @@ class ATCommandBroker:
         require_result: bool | None = None,
         timeout: float | None = None,
         event_queue: asyncio.Queue | None = None,
+        guard: Callable[[], bool] | None = None,
     ) -> ATCommandResult:
         encoded = _encode_command(command)
         expected = frozenset(prefix.upper() for prefix in expected_prefixes)
@@ -147,6 +152,10 @@ class ATCommandBroker:
         if self._command_queue is None:
             raise RuntimeError("AT command queue is not initialized")
         async with self._command_lock:
+            # A different AT transaction may have held this lock while the
+            # intended call ended. Recheck before committing bytes to RFCOMM.
+            if guard is not None and not guard():
+                raise ATCommandPreconditionFailed(command, "call state changed before command")
             if self.terminal_quarantined:
                 raise ATCommandError(
                     command,

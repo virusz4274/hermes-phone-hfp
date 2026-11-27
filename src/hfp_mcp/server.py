@@ -93,6 +93,7 @@ from .hfp.protocol import ATProtocolError, CMD_ATA, CMD_ATD, CMD_CHUP
 from .hfp.session import (
     ATCommandError,
     ATCommandBroker,
+    ATCommandPreconditionFailed,
     ATCommandTimeout,
     ATEventDispatcher,
     CallInfo,
@@ -266,6 +267,15 @@ def _loop_lock(
         lock = asyncio.Lock()
         locks[loop] = lock
     return lock
+
+
+def _call_command_matches(token: tuple, allowed_states: set[CallState]) -> bool:
+    """Revalidate call authority after waiting for a control/broker lock."""
+    with _state._lock:
+        return (
+            token == (_state.connection_generation, _state.call_generation, _state.call_id)
+            and _state.call_state in allowed_states
+        )
 
 
 def _is_current_connection(context: RFCOMMConnectionContext) -> bool:
@@ -1765,9 +1775,10 @@ async def _place_call(number, request_id, timeout_seconds=30.0, cancel_on_timeou
                     str(result.get("error", "dial command rejected")),
                     state=_state.versioned_snapshot(),
                 )
+            intent = dict(result.get("_dial_intent") or {})
             waited = await _wait_for_status(
                 lambda state: state["call_state"] == CallState.ACTIVE.value
-                and (outbound is None or _outgoing_call_for_intent(result.get("_dial_intent", {})) is not None),
+                and _outgoing_call_for_intent(intent) is not None,
                 max(0.0, deadline - loop.time()),
             )
             if waited.get("ok"):
@@ -1775,7 +1786,6 @@ async def _place_call(number, request_id, timeout_seconds=30.0, cancel_on_timeou
                     {"call_id": _state.call_id, "number": normalized},
                     state=_state.versioned_snapshot(),
                 )
-            intent = dict(result.get("_dial_intent") or {})
             progressed = _outgoing_call_for_intent(intent)
             cancellation_state = "not_requested"
             if cancel_on_timeout:
@@ -2351,7 +2361,14 @@ async def _dial_normalized(
             await get_at_command_broker(_state).execute(
                 CMD_ATD.format(number=normalized),
                 timeout=command_timeout_seconds,
+                guard=lambda: _state.connection_state == ConnectionState.CONNECTED
+                and _call_command_matches((connection_generation, call_generation, None), {CallState.IDLE}),
             )
+        except ATCommandPreconditionFailed as exc:
+            # No ATD was sent. A different outbound call may now exist, but its
+            # generation must never be reconciled or relabelled as this intent.
+            _clear_dial_intent(normalized, intent)
+            return {"ok": False, "error": str(exc)}
         except ATCommandTimeout:
             # ATD is not safely retryable: several phones begin the real call
             # before sending a late terminal OK. Preserve the single dial
@@ -2435,12 +2452,13 @@ async def dial_and_wait(number: str, timeout_seconds: float = 30.0) -> dict:
     if not result.get("ok"):
         return result
 
+    intent = dict(result.get("_dial_intent") or {})
     waited = await _wait_for_status(
-        lambda s: s["call_state"] == CallState.ACTIVE.value,
+        lambda s: s["call_state"] == CallState.ACTIVE.value
+        and _outgoing_call_for_intent(intent) is not None,
         max(0.0, deadline - loop.time()),
     )
     if not waited.get("ok"):
-        intent = dict(result.get("_dial_intent") or {})
         if result.get("confirmation_pending"):
             asyncio.create_task(
                 _expire_pending_dial_intent(
@@ -2512,7 +2530,10 @@ async def answer_call(
                     state=_state.versioned_snapshot(),
                 )
             try:
-                await get_at_command_broker(_state).execute(CMD_ATA)
+                await get_at_command_broker(_state).execute(
+                    CMD_ATA,
+                    guard=lambda: _call_command_matches(answer_token, {CallState.INCOMING}),
+                )
             except ATCommandError as exc:
                 return failure(
                     "command_rejected",
@@ -2547,24 +2568,31 @@ async def hangup() -> dict:
     sessions. Call stop_audio_capture(session_id) if a legacy/base64 capture
     session is still open.
     """
+    with _state._lock:
+        target = (_state.connection_generation, _state.call_generation, _state.call_id)
     async with _loop_lock(_call_control_locks):
+        if not _call_command_matches(target, set(CallState)):
+            return {"ok": False, "error": "Call changed before hangup"}
         if _state.call_state == CallState.IDLE:
             return {"ok": False, "error": "No active call"}
         if _state.call_state == CallState.ENDING:
             return {"ok": True, "already_ending": True}
         call_id = _state.call_id
         call_generation = _state.call_generation
-        call_state = _state.call_state
+        hangup_states = set(CallState) - {CallState.IDLE, CallState.ENDING}
         connection_generation = _state.connection_generation
         try:
-            await get_at_command_broker(_state).execute(CMD_CHUP)
+            await get_at_command_broker(_state).execute(
+                CMD_CHUP,
+                guard=lambda: _call_command_matches(target, hangup_states),
+            )
         except ATCommandError as exc:
             return {"ok": False, "error": str(exc)}
         transitioned = _state.transition_call_state(
             CallState.ENDING,
             expected_call_id=call_id,
             expected_generation=call_generation,
-            allowed_states={call_state},
+            allowed_states=hangup_states,
             expected_connection_generation=connection_generation,
         )
         return {"ok": True, "already_ended": not transitioned}

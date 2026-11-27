@@ -18,7 +18,7 @@ def control(path, body=None, *, timeout=100):
     config = RuntimeConfig.load()
     token = config.bearer_token or config.bearer_token_file.read_text().strip()
     base = config.daemon_url or f"http://127.0.0.1:{config.port}"
-    base = base.removesuffix("/mcp").rstrip("/")
+    base = base.rstrip("/").removesuffix("/mcp")
     request = Request(
         base + path,
         data=json.dumps(body).encode() if body is not None else None,

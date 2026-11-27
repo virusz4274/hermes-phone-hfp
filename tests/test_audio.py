@@ -5,12 +5,14 @@ These cover the capture-ring chunking, the playback buffer / silence-fill, and
 the session registry without opening a real SCO socket or touching Bluetooth.
 """
 
+import asyncio
 import base64
 import json
 
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient, WebSocketDisconnect
+from starlette.websockets import WebSocket
 
 from hfp_mcp.audio.sco import (
     CAPTURE_STREAM_MAX_BYTES,
@@ -459,6 +461,75 @@ def test_audio_stream_server_reports_real_client_lifecycle_only_once():
     server._detach_client("call1", 1)
 
     assert events == [("up", "call1"), ("down", "call1")]
+
+
+@pytest.mark.parametrize("failure", [OSError("connection lost"), asyncio.CancelledError()])
+async def test_failed_audio_handshake_releases_client_slot(failure):
+    manager = AudioManager()
+    manager.create_session("call1", "AA:BB:CC:DD:EE:FF")
+    events = []
+    server = AudioStreamServer(
+        manager, "127.0.0.1", 8765, embedded=True,
+        on_client_connected=lambda stream_id: events.append(("up", stream_id)),
+        on_client_disconnected=lambda stream_id: events.append(("down", stream_id)),
+    )
+    token = server.issue_token("call1")
+    scope = {
+        "type": "websocket", "path": "/audio/call1",
+        "path_params": {"session_id": "call1"},
+        "query_string": f"token={token}".encode(), "headers": [],
+    }
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        assert message["type"] == "websocket.accept"
+        raise failure
+
+    endpoint = server.routes()[0].endpoint(scope, receive, send)
+    websocket = WebSocket(scope, receive, send)
+    with pytest.raises(type(failure)):
+        await endpoint.on_connect(websocket)
+
+    assert not server.client_attached("call1")
+    assert "call1" not in server._websockets
+    assert events == [("up", "call1"), ("down", "call1")]
+    # A reconnect must be able to claim the slot immediately.
+    assert server._attach_client("call1", 2)
+    server._detach_client("call1", 2)
+
+
+async def test_cancelled_audio_disconnect_still_releases_client_slot():
+    server = AudioStreamServer(AudioManager(), "127.0.0.1", 8765, embedded=True)
+    scope = {"type": "websocket", "path": "/audio/call1", "headers": []}
+
+    async def unused():
+        raise AssertionError("disconnect must not receive or send")
+
+    websocket = WebSocket(scope, unused, unused)
+    websocket.state.session_id = "call1"
+    websocket.state.client_id = 1
+    server._attach_client("call1", 1)
+    sender_started, sender_stopping = asyncio.Event(), asyncio.Event()
+
+    async def sender():
+        sender_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sender_stopping.set()
+            await asyncio.Event().wait()
+
+    websocket.state.sender = asyncio.create_task(sender())
+    await asyncio.wait_for(sender_started.wait(), 1)
+    endpoint = server.routes()[0].endpoint(scope, unused, unused)
+    disconnect = asyncio.create_task(endpoint.on_disconnect(websocket, 1001))
+    await asyncio.wait_for(sender_stopping.wait(), 1)
+    disconnect.cancel()
+    await asyncio.gather(disconnect, return_exceptions=True)
+    assert not server.client_attached("call1")
+    assert websocket.state.sender.done()
 
 
 def test_audio_stream_server_wildcard_bind_does_not_return_loopback(monkeypatch):

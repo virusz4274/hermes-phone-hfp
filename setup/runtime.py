@@ -367,7 +367,7 @@ try:
         result = {'idle': call_state == 'idle' and controller_idle and not active and not firing,
                   'tasks_unavailable': unavailable}
     else:
-        base = (config.daemon_url or f'http://127.0.0.1:{config.port}').removesuffix('/mcp').rstrip('/')
+        base = (config.daemon_url or f'http://127.0.0.1:{config.port}').rstrip('/').removesuffix('/mcp')
         if mode in {'daemon', 'daemon-live'}:
             path = '/readyz' if mode == 'daemon' and config.device_address else '/healthz'
             with urlopen(Request(base + path), timeout=5) as response:

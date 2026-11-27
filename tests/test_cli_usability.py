@@ -246,6 +246,20 @@ def test_control_default_mutation_timeout_and_single_attempt_are_preserved(monke
     assert "SECRET" not in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("suffix", ["/mcp", "/mcp/", "/mcp//"])
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8000", "https://localhost:8443"])
+def test_control_uses_origin_paths_for_valid_trailing_slash_urls(monkeypatch, origin, suffix):
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: SimpleNamespace(
+        bearer_token="synthetic-token", daemon_url=origin + suffix, port=8000))
+    calls = []
+    def response(request, timeout):
+        calls.append((request.full_url, request.get_header("Authorization")))
+        return io.StringIO('{"ok":true}')
+    monkeypatch.setattr(phone_cli, "urlopen", response)
+    assert phone_cli.control("/v1/state") == {"ok": True}
+    assert calls == [(origin + "/v1/state", "Bearer synthetic-token")]
+
+
 @pytest.mark.parametrize(("exception", "expected"), [
     (HTTPError("http://127.0.0.1/SECRET", 401, "SECRET", {}, io.BytesIO(b"SECRET")), 1),
     (HTTPError("http://127.0.0.1/SECRET", 403, "SECRET", {}, io.BytesIO(b"SECRET")), 1),
@@ -567,7 +581,8 @@ time.sleep(10)
     assert "SECRET" not in json.dumps(observations)
 
 
-def test_status_retains_phone_observation_when_last_response_keeps_streaming(status_installation, monkeypatch, tmp_path):
+@pytest.mark.parametrize("suffix", ["/mcp", "/mcp/"])
+def test_status_retains_phone_observation_when_last_response_keeps_streaming(status_installation, monkeypatch, tmp_path, suffix):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
     import time
@@ -605,7 +620,7 @@ def test_status_retains_phone_observation_when_last_response_keeps_streaming(sta
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HFP_MCP_CONFIG", str(config))
     monkeypatch.setenv("HFP_MCP_ENV_FILE", str(env))
-    monkeypatch.setenv("HFP_MCP_DAEMON_URL", f"http://127.0.0.1:{server.server_port}/mcp")
+    monkeypatch.setenv("HFP_MCP_DAEMON_URL", f"http://127.0.0.1:{server.server_port}" + suffix)
     monkeypatch.setenv("HFP_MCP_BEARER_TOKEN", "synthetic-control-token-" + "x" * 40)
     monkeypatch.setattr(status.runtime, "read_installation", lambda path: (
         Path(sys.prefix), {"python_version": "test"}))

@@ -530,9 +530,11 @@ def native_remove_plugins(info):
 
 
 def daemon_base(values):
-    base = values.get("HFP_MCP_DAEMON_URL", "http://127.0.0.1:" + values.get("HFP_MCP_PORT", "8000")).removesuffix("/mcp").rstrip("/")
+    base = values.get("HFP_MCP_DAEMON_URL", "http://127.0.0.1:" + values.get("HFP_MCP_PORT", "8000")).rstrip("/").removesuffix("/mcp")
     parsed = urlsplit(base)
-    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"} or parsed.username:
+    if (parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment or parsed.path):
         raise ValueError("Cannot safely check the local daemon; use its supported loopback URL")
     return base
 
@@ -540,7 +542,7 @@ def daemon_base(values):
 def daemon_absent(values):
     parsed = urlsplit(daemon_base(values))
     try:
-        connection = socket.create_connection((parsed.hostname, parsed.port or 80), timeout=3)
+        connection = socket.create_connection((parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)), timeout=3)
     except ConnectionRefusedError:
         return
     except OSError:

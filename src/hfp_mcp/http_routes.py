@@ -105,14 +105,16 @@ def control_routes(config: RuntimeConfig, runtime: HttpRuntime):
 
         results = []
         for endpoint in RoutingConfig.load().endpoints.values():
-            api = HermesAPI(endpoint)
+            api = None
             try:
+                api = HermesAPI(endpoint)
                 result = await api.phone_tasks("", "", action=action, **body)
                 results.append({"profile": endpoint.profile, **result})
             except Exception:
                 results.append({"profile": endpoint.profile, "status": "unavailable"})
             finally:
-                await api.close()
+                if api is not None:
+                    await api.close()
         return results
 
     async def _phone_status(_request):

@@ -12,7 +12,7 @@ import httpx
 from .routing import Endpoint
 from .hermes_compat import REQUIRED_RUN_FEATURES
 
-TERMINAL = {"completed", "failed", "cancelled"}
+TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 REQUIRED = REQUIRED_RUN_FEATURES
 
 
@@ -157,34 +157,58 @@ class HermesAPI:
             self.run_id = run["run_id"]
             if on_started:
                 on_started(run)
+            last_seq = -1
             for reconnect in range(3):
                 try:
                     async with self.http.stream(
-                        "GET", f"v1/runs/{self.run_id}/events"
+                        "GET", f"v1/runs/{self.run_id}/events",
+                        headers={"Last-Event-ID": str(last_seq)} if last_seq >= 0 else {},
                     ) as response:
                         response.raise_for_status()
-                        data, event_name = [], ""
+                        data, event_name, event_id = [], "", ""
                         async for line in response.aiter_lines():
                             if line.startswith("event:"):
                                 event_name = line[6:].strip()
+                            elif line.startswith("id:"):
+                                event_id = line[3:].strip()
                             elif line.startswith("data:"):
                                 data.append(line[5:].strip())
-                            elif not line and data:
+                            elif not line:
                                 raw = "\n".join(data)
-                                data = []
+                                data, frame_name, frame_id = [], event_name, event_id
+                                event_name, event_id = "", ""
+                                if not raw:
+                                    continue
                                 if raw != "[DONE]":
                                     event = json.loads(raw)
+                                    # Native Runs streams replay retained events on
+                                    # every attachment. Resume after the last event
+                                    # delivered, and tolerate an overlapping replay
+                                    # without repeating speech or approval prompts.
+                                    seq = event.get("seq")
+                                    if frame_id.isdecimal():
+                                        seq = int(frame_id)
+                                    if type(seq) is int and seq >= 0:
+                                        if seq <= last_seq:
+                                            continue
+                                        last_seq = seq
                                     event.setdefault(
-                                        "type", event.get("event") or event_name
+                                        "type", event.get("event") or frame_name
                                     )
                                     yield event
                 except (httpx.TransportError, httpx.HTTPStatusError):
                     pass
-                state = await self.request("GET", f"v1/runs/{self.run_id}")
-                if state.get("status") in TERMINAL:
-                    finished = True
-                    yield {"type": "result", **state}
-                    return
+                try:
+                    state = await self.request("GET", f"v1/runs/{self.run_id}")
+                except httpx.TransportError:
+                    # The status read can share the outage that dropped SSE.
+                    # Preserve the admitted identity and its reconnect budget.
+                    pass
+                else:
+                    if state.get("status") in TERMINAL:
+                        finished = True
+                        yield {"type": "result", **state}
+                        return
                 # Reattach to the existing run; never resubmit the user action.
                 await asyncio.sleep(0.25 * (reconnect + 1))
             raise RuntimeError(

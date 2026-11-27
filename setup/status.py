@@ -46,7 +46,7 @@ except Exception:
     sys.exit(1)
 if sys.argv[2] == 'offline':
     sys.exit(0)
-base = (config.daemon_url or f'http://127.0.0.1:{config.port}').removesuffix('/mcp').rstrip('/')
+base = (config.daemon_url or f'http://127.0.0.1:{config.port}').rstrip('/').removesuffix('/mcp')
 try:
     token = config.bearer_token or config.bearer_token_file.read_text().strip()
 except (OSError, UnicodeError):

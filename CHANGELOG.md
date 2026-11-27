@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Recheck call identity before queued dial, answer and hangup commands reach
+  RFCOMM. Keep outbound waits tied to their original call and preserve unrelated
+  calls when a queued dial is rejected before sending.
+- Release audio client slots after failed or cancelled WebSocket handshakes and
+  disconnects so abandoned connections cannot block reconnects or media cleanup.
+- Resume Hermes event streams from their last sequence without repeating events,
+  tolerate transient status-read outages, and recognize interrupted runs as
+  terminal. Isolate missing profile credentials in status and approval requests.
+- Delete caller-owned summaries and dialogue even when full transcripts or
+  conversation continuity were disabled. Cancel and join dial tasks when their
+  workflow observer stops while retaining uncertain receipts against replay.
+- Normalize daemon URLs ending in `/mcp/` across control, status and update
+  probes. Support verified HTTPS loopback URLs in lifecycle checks.
 - Verify consumed source bytes and executable bits against Git, including ignored
   or hidden edits. Match the backend's private/cache exclusions and verify staged
   copies before publication so frozen identity cannot describe different code.

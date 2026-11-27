@@ -427,6 +427,26 @@ def test_idle_probe_checks_raw_calls_even_with_phone_controller_disabled(monkeyp
     assert json.loads(capsys.readouterr().out)["idle"] is expected
 
 
+@pytest.mark.parametrize("suffix", ["/mcp", "/mcp/", "/mcp//"])
+def test_daemon_liveness_probe_uses_origin_for_valid_trailing_slash_urls(monkeypatch, capsys, suffix):
+    import io
+    from urllib import request
+    from hfp_mcp.settings import RuntimeConfig
+    from hfp_mcp.routing import RoutingConfig
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: SimpleNamespace(
+        daemon_url="https://localhost:8443" + suffix, port=8000, device_address=None))
+    monkeypatch.setattr(RoutingConfig, "load", lambda: SimpleNamespace())
+    calls = []
+    def response(req, timeout):
+        calls.append((req.full_url, timeout))
+        return io.StringIO('{"ok":true}')
+    monkeypatch.setattr(request, "urlopen", response)
+    monkeypatch.setattr(sys, "argv", ["probe", "daemon-live", "default"])
+    exec(runtime.APP_PROBE, {})
+    assert json.loads(capsys.readouterr().out) == {"ok": True}
+    assert calls == [("https://localhost:8443/healthz", 5)]
+
+
 def test_malformed_record_is_diagnosed(tmp_path):
     old = old_environment(tmp_path, [])
     with pytest.raises(ValueError, match="Invalid installation record"):

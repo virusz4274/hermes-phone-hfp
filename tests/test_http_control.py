@@ -74,3 +74,58 @@ def test_callback_http_validation_cancel_and_visible_failure(tmp_path, monkeypat
             status = client.get('/v1/phone', headers=headers).json()
             assert not status['scheduled_callbacks']
             assert status['recent_callbacks'][0]['error'] == 'Phone not connected'
+
+
+def test_gateway_status_and_approval_isolate_missing_profile_credentials(monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+    from starlette.applications import Starlette
+    from hfp_mcp.hermes_api import HermesAPI
+    from hfp_mcp.http_routes import HttpRuntime, control_routes
+    from hfp_mcp.routing import Endpoint, RoutingConfig
+
+    monkeypatch.delenv('UNCONFIGURED_HFP_API_TOKEN', raising=False)
+    monkeypatch.setenv('TEST_PROFILE_API_TOKEN', 'a' * 40)
+    monkeypatch.setenv('TEST_PROFILE_BRIDGE_TOKEN', 'b' * 40)
+    endpoints = {
+        'unconfigured': Endpoint('missing', 'http://localhost:8642',
+            'UNCONFIGURED_HFP_API_TOKEN', 'TEST_PROFILE_BRIDGE_TOKEN'),
+        'healthy': Endpoint('healthy', 'http://localhost:8642',
+            'TEST_PROFILE_API_TOKEN', 'TEST_PROFILE_BRIDGE_TOKEN'),
+    }
+    monkeypatch.setattr(RoutingConfig, 'load', classmethod(
+        lambda cls: SimpleNamespace(endpoints=endpoints)))
+    requests = []
+
+    def handler(request):
+        import json
+        body = json.loads(request.content)
+        requests.append(body)
+        return httpx.Response(200, json={
+            'status': 'ok',
+            **({'tasks': []} if body['action'] == 'owner_status' else {'approved': True}),
+        })
+
+    monkeypatch.setattr('hfp_mcp.hermes_api.HermesAPI', lambda endpoint:
+        HermesAPI(endpoint, transport=httpx.MockTransport(handler)))
+    controller = SimpleNamespace(status={'state': 'idle', 'enabled': True}, call_id=None)
+    runtime = HttpRuntime(
+        state=None, sync_state=lambda: None, controller=lambda: controller,
+        ledger=lambda: None, audio_server=lambda: None,
+        transcript=lambda: None, transcripts=lambda: None, start_call=lambda: None,
+    )
+    client = TestClient(Starlette(routes=control_routes(RuntimeConfig(), runtime)))
+    with client:
+        response = client.get('/v1/phone')
+        assert response.status_code == 200
+        assert response.json()['state'] == 'idle'
+        assert response.json()['native_phone_tasks'] == [
+            {'profile': 'missing', 'status': 'unavailable'},
+            {'profile': 'healthy', 'status': 'ok', 'tasks': []},
+        ]
+        response = client.post('/v1/phone/approval', json={
+            'request_id': 'approval-1', 'choice': 'once',
+        })
+        assert response.status_code == 200
+        assert response.json() == {'profile': 'healthy', 'status': 'ok', 'approved': True}
+    assert [body['action'] for body in requests] == ['owner_status', 'owner_approve']
