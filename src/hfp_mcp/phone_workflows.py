@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 from .contracts import normalize_phone_number, validate_call_purpose, validate_request_id
 from .reminders import same_instant
 from .phone_messages import subject, local_time
+from .management_gate import ManagementDisabled, require_enabled
+from .lifecycle_guard import managed_action
 
 FINAL = {'completed', 'declined', 'cancelled', 'expired', 'exhausted'}
 BLOCKED = FINAL | {'needs_guidance', 'uncertain', 'holding'}
@@ -246,7 +248,9 @@ class NativePhoneJobs:
         plan = row.get('delivery_plan')
         return plan['gateway']['deliver'] if plan and plan.get('gateway') else NativePhoneJobs.destination(row)
 
+    @managed_action
     def create(self, row, ordinal):
+        require_enabled(row)
         from cron.jobs import create_job, list_jobs
         marker = 'hfp-phone-' + hashlib.sha256(row['id'].encode()).hexdigest() + '-' + str(ordinal) + '.py'
         scripts = self.home / 'scripts'
@@ -277,7 +281,9 @@ class NativePhoneJobs:
         with self.scope():
             return _under_fire_fence(job_id, lambda: _with_job(job_id, lambda *_: action(), None))
 
+    @managed_action
     def create_report(self, row, attempt):
+        require_enabled(row)
         from cron.jobs import create_job, list_jobs
         import os
         marker = 'hfp-phone-report-' + hashlib.sha256(attempt['id'].encode()).hexdigest() + '.py'
@@ -300,7 +306,9 @@ class NativePhoneJobs:
                 repeat=1, deliver=self.report_destination(row), no_agent=True, script=marker, paused=True,
                 paused_reason='Binding retained outcome report')
 
+    @managed_action
     def create_notification(self, row):
+        require_enabled(row)
         """One initial reminder, independently executable while the call is running."""
         from cron.jobs import create_job, list_jobs
         import os
@@ -324,7 +332,13 @@ class NativePhoneJobs:
                 repeat=1, deliver=self.report_destination(row), failure_deliver='local', script=marker, no_agent=True,
                 paused=True, paused_reason='Verifying linked reminder and callback')
 
+    @managed_action
     def arm(self, job_id):
+        current = self.get(job_id)
+        internal_pauses = {'Verifying phone request linkage', 'Binding retained outcome report',
+                           'Verifying linked reminder and callback'}
+        if current and current.get('state') == 'paused' and current.get('paused_reason') not in internal_pauses:
+            raise ManagementDisabled('This phone job remains held by its owner or lifecycle manager')
         from cron.jobs import resume_job
         with self.scope():
             resume_job(job_id)
@@ -335,6 +349,7 @@ class NativePhoneJobs:
         with self.scope():
             return pause_job(job_id)
 
+    @managed_action
     def move(self, job_id, run_at):
         from cron.jobs import update_job
         with self.scope():
@@ -384,6 +399,10 @@ class PhoneWorkflows:
         return {'kind': 'owner_chat', 'endpoint': endpoints[0]}
 
     def authorize(self, row, *, result=False):
+        if not result:
+            require_enabled(row)
+            if row.get('lifecycle_scheduling_held'):
+                raise ManagementDisabled('This unconfirmed phone request needs an explicit new owner instruction')
         # Reload current routing: a saved grant is never a substitute for live authority.
         from .routing import RoutingConfig
         config = RoutingConfig.load()
@@ -404,7 +423,11 @@ class PhoneWorkflows:
             raise PermissionError(reason or 'recipient scope changed')
         return row
 
+    @managed_action
     def publish(self, row):
+        require_enabled(row)
+        if row.get('lifecycle_scheduling_held'):
+            raise ManagementDisabled('This unconfirmed phone request needs an explicit new owner instruction')
         try:
             return self._publish(row)
         except Exception as exc:
@@ -574,6 +597,7 @@ class PhoneWorkflows:
                 ids.append(row['notification_job_id'])
         return ids
 
+    @managed_action
     def schedule(self, args, session_id='', *, immediate=False, delivery_plan=None, kind='objective'):
         from .reminders import due_time
         from .call_memory import timezone_name
@@ -597,7 +621,9 @@ class PhoneWorkflows:
             return self.publish(row)
         return self.receipt(row)
 
+    @managed_action
     def reschedule(self, args):
+        require_enabled(self.store.get(args['callback_id']))
         payload = dict(args)
         op = validate_request_id(args['request_id'])
         key = args['callback_id']
@@ -686,6 +712,7 @@ class PhoneWorkflows:
         return {'ok': not errors, 'callback': self.public(row), 'active_call_ended': False,
                 'component_errors': errors}
 
+    @managed_action
     def request_callback(self, key, body):
         """Save a recipient-requested continuation of the active, authorized call."""
         from .reminders import due_time
@@ -736,6 +763,7 @@ class PhoneWorkflows:
             raise WorkflowConflict('callback schedule remains unverified')
         return self.finish_callback_request(self.store.get(child['id']), attempt['callback_request'])
 
+    @managed_action
     def finish_callback_request(self, child, change):
         self.authorize(child)
         if child['status'] != 'scheduled' or not same_instant(child['run_at'], change['run_at']):
@@ -749,10 +777,12 @@ class PhoneWorkflows:
             + local_time(child['run_at'], child['timezone']) + ': ' + subject(child['purpose']) + '.')
         return result
 
+    @managed_action
     def callback_confirmation(self, key, operation, message):
         with self.store.lock, self.store.db:
             row = self.store.get(key)
             destination = (row.get('delivery_plan') or {}).get('gateway')
+            require_enabled(row)
             claims = row.get('confirmation_operations', [])
             if not destination or operation in claims:
                 return
@@ -777,6 +807,7 @@ class PhoneWorkflows:
         for row in self.store.rows():
             for attempt in row['attempts']:
                 if attempt['decision_session'] == session_id:
+                    require_enabled(row)
                     self.authorize(row, result=attempt['status'] == 'decided')
                     if (attempt['status'] not in {'deciding', 'decided'} or not attempt['decision_deadline']
                             or time.time() >= attempt['decision_deadline']
@@ -785,6 +816,7 @@ class PhoneWorkflows:
                     return row, attempt
         raise PermissionError('unknown follow-up session')
 
+    @managed_action
     def apply(self, args, session_id, run_id):
         row, attempt = self.decision_authority(session_id, run_id)
         if args['callback_id'] != row['id'] or args['attempt_id'] != attempt['id']:
@@ -870,10 +902,17 @@ def parse_time(value):
 class GatewayPhoneWorkflows(PhoneWorkflows):
     async def start(self, _app=None):
         import asyncio
+        try:
+            require_enabled()
+        except ManagementDisabled:
+            self.recovery_worker = asyncio.create_task(self.recover_reports())
+            return
         # Recovery observes already admitted attempts; it never launches another dial.
         self.prune()
         self.reconcile_schedules()
         for row in self.store.rows():
+            if row.get('lifecycle_retired') or row.get('lifecycle_scheduling_held'):
+                continue
             for attempt in row['attempts']:
                 if attempt['status'] in {'admitted', 'observing', 'deciding'} or (attempt['status'] == 'decided' and not attempt.get('report_ready', bool(attempt.get('report')))):
                     self.workers[attempt['id']] = asyncio.create_task(self.run(row['id'], attempt['id'], recover=True))
@@ -885,6 +924,10 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
         import asyncio
         while True:
             await asyncio.sleep(15)
+            try:
+                require_enabled()
+            except ManagementDisabled:
+                continue
             for row in self.store.rows():
                 for attempt in row['attempts']:
                     if attempt.get('report') and not attempt.get('report_claimed'):
@@ -899,8 +942,11 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
                     row['revision'] += 1
                     self.store.save(row)
 
+    @managed_action(quiet=True)
     def reconcile_schedules(self):
         for row in self.store.rows():
+            if row.get('lifecycle_retired'):
+                continue
             if row['status'] != 'holding':
                 continue
             try:
@@ -941,6 +987,8 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
                 # An uncertain external write is retained, never replaced or dialled locally.
                 continue
         for parent in self.store.rows():
+            if parent.get('lifecycle_retired'):
+                continue
             for attempt in parent['attempts']:
                 if attempt.get('callback_request') and attempt.get('requested_callback_id'):
                     try:
@@ -948,7 +996,11 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
                     except Exception:
                         continue
 
+    @managed_action(quiet=True)
     def recover_report(self, row, attempt):
+        require_enabled(row)
+        if row.get('lifecycle_scheduling_held') or attempt.get('lifecycle_delivery_held'):
+            return
         if attempt.get('report_ready') and not attempt.get('report'):
             return
         if row.get('delivery_plan', {}).get('mode') == 'call':
@@ -1001,6 +1053,7 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
         await asyncio.gather(*self.workers.values(), *([self.recovery_worker] if self.recovery_worker else []), return_exceptions=True)
         self.store.close()
 
+    @managed_action
     def admit(self, key, job_id, execution_id):
         row = self.store.get(key)
         self.authorize(row)
@@ -1023,10 +1076,12 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
             raise PermissionError('native firing ownership changed')
         return row, attempt, created
 
+    @managed_action
     def notification(self, key, job_id, execution_id):
         from .hermes_compat import validate_gateway_destination
         with self.store.lock, self.store.db:
             row = self.store.get(key)
+            require_enabled(row)
             self.authorize(row, result=True)
             if (row['status'] in {'holding', 'cancelled', 'expired'} or time.time() >= row['deadline']
                     or job_id != row.get('notification_job_id')):
@@ -1046,6 +1101,7 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
             text = subject(row['purpose'])
             return {'ready': True, 'report': 'Reminder: ' + text[:1].upper() + text[1:] + '.'}
 
+    @managed_action
     def execute(self, key, job_id, execution_id, observation_seconds=1800):
         import asyncio
         if type(observation_seconds) is not int or not 1 <= observation_seconds <= 1800:
@@ -1067,6 +1123,7 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
                     self.store.save(current)
             raise PermissionError('automatic call is outside calling hours; owner guidance required')
 
+    @managed_action
     def daemon_authority(self, key, attempt_id, execution_id):
         row = self.store.get(key)
         self.authorize(row)
@@ -1132,10 +1189,12 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
                 row['revision'] += 1
                 self.store.save(row)
 
+    @managed_action
     def routine_decision(self, key, attempt_id):
         """Handle transport outcomes and reminders without another model run."""
         with self.store.lock, self.store.db:
             row = self.store.get(key)
+            require_enabled(row)
             if row.get('schema_version') != 2:
                 return False
             attempt = next(a for a in row['attempts'] if a['id'] == attempt_id)
@@ -1201,6 +1260,10 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
         import asyncio
         from .phone_cli import control
         row = self.store.get(key)
+        try:
+            require_enabled(row)
+        except ManagementDisabled:
+            return
         attempt = next(a for a in row['attempts'] if a['id'] == attempt_id)
         api = None
         try:
@@ -1353,10 +1416,14 @@ class GatewayPhoneWorkflows(PhoneWorkflows):
             return "I couldn't confirm the callback schedule. Please check its status before trying again."
         return "I couldn't confirm what happened on the call, so I haven't scheduled another."
 
+    @managed_action
     def report(self, key, attempt_id, execution_id):
         with self.store.lock, self.store.db:
             row = self.store.get(key)
+            require_enabled(row)
             attempt = next(a for a in row['attempts'] if a['id'] == attempt_id)
+            if attempt.get('lifecycle_delivery_held'):
+                return {'ready': True, 'report': '', 'delivery': 'lifecycle_held'}
             if attempt['execution_id'] == execution_id:
                 job, _ = self.jobs.execution(attempt['job_id'], execution_id)
                 if attempt.get('fire_owner') and (job.get('fire_claim') or {}).get('by') != attempt['fire_owner']:

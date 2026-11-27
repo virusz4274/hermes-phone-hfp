@@ -184,6 +184,102 @@ items:
   completion_note: The remaining strict owned-configuration gaps are complete. Earlier valid/default/example
     acceptance QOL-01-A3 remains in completed_acceptance. This does not complete QOL-02 CLI usability
     or installation acceptance.
+- id: QOL-02
+  title: CLI failure handling and output modes
+  kind: implementation
+  priority: 1
+  depends_on:
+  - QOL-01
+  status: done
+  spec_ref: docs/implementation-spec.md#qol-02
+  source_refs: []
+  entry_points:
+  - src/hfp_mcp/phone_cli.py
+  - src/hfp_mcp/diagnostics.py
+  - setup/status.py
+  requirements:
+  - Preserve existing successful JSON while supporting explicit human status output.
+  - Bound status reads and distinguish usage failures from operational failures.
+  acceptance:
+  - id: QOL-02-A1
+    scenario: Simulate missing/unreadable credentials, refused connections, 401/403, malformed responses,
+      and timeout.
+    expected: Concise safe error, no traceback or response-body secret; operational failures exit 1 and
+      validation errors exit 2.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=/tmp/hfp-package-tools-20261127/lib/python3.13/site-packages
+        .venv/bin/python -B -m pytest -q tests/test_cli_usability.py tests/test_diagnostics.py
+        tests/test_lifecycle_commands.py
+      result: 62 passed on 2026-11-27. Synthetic file/authorization/connection/JSON/timeout failures
+        produce safe errors without success JSON, tracebacks or injected secrets. Operational failures
+        exit 1, validation failures exit 2, and successful commands exit 0. No real services or user
+        data were changed.
+      tested_revision: Source candidate in the working tree based on
+        a7dcb9469fe3c76be118498f4f0cd2810ec3ceb6; source verification only, before final build or rollout.
+      references:
+      - tests/test_cli_usability.py::test_expected_failures_have_safe_errors_and_no_success_json
+      - tests/test_cli_usability.py::test_malformed_status_object_is_not_printed_as_success
+      - tests/test_cli_usability.py::test_public_export_refuses_overwrite_without_traceback
+      - tests/test_cli_usability.py::test_wait_live_rejects_unbounded_or_invalid_timeout
+  - id: QOL-02-A2
+    scenario: Issue ordinary status reads against a stalled fake server.
+    expected: Each HTTP request uses the five-second read budget; mutations retain suitable limits and are
+      not retried on uncertain outcomes.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=/tmp/hfp-package-tools-20261127/lib/python3.13/site-packages
+        .venv/bin/python -B -m pytest -q tests/test_cli_usability.py tests/test_diagnostics.py
+        tests/test_lifecycle_commands.py
+      result: 62 passed on 2026-11-27. Ordinary phone status passes timeout=5; mutations keep the
+        existing 100-second limit and make one attempt on timeout. A loopback server continuously
+        streaming an incomplete final response cannot exhaust the managed status wall deadline or
+        erase earlier configuration, daemon and phone observations. No external connection was used.
+      tested_revision: Source candidate in the working tree based on
+        a7dcb9469fe3c76be118498f4f0cd2810ec3ceb6; source verification only, before final build or rollout.
+      references:
+      - tests/test_cli_usability.py::test_phone_json_is_unchanged_and_status_read_is_bounded
+      - tests/test_cli_usability.py::test_control_default_mutation_timeout_and_single_attempt_are_preserved
+      - tests/test_cli_usability.py::test_wait_live_probes_use_only_the_remaining_deadline
+      - tests/test_cli_usability.py::test_status_retains_phone_observation_when_last_response_keeps_streaming
+  - id: QOL-02-A3
+    scenario: Run existing JSON consumers and new --human status output.
+    expected: Existing keys remain compatible, JSON remains parseable, and human mode identifies the next
+      useful action.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=/tmp/hfp-package-tools-20261127/lib/python3.13/site-packages
+        .venv/bin/python -B -m pytest -q tests/test_cli_usability.py tests/test_diagnostics.py
+        tests/test_lifecycle_commands.py
+      result: 62 passed on 2026-11-27. Existing phone JSON and doctor JSON-list/diagnostic exits
+        remain compatible. Explicit human output omits arbitrary remote fields, handles unexpected
+        states as unknown, and host status presents concrete enrollment, credential and enable next
+        actions without claiming provider readiness.
+      tested_revision: Source candidate in the working tree based on
+        a7dcb9469fe3c76be118498f4f0cd2810ec3ceb6; source verification only, before final build or rollout.
+      references:
+      - tests/test_cli_usability.py::test_doctor_json_list_and_diagnostic_exit_are_compatible
+      - tests/test_cli_usability.py::test_phone_json_is_unchanged_and_status_read_is_bounded
+      - tests/test_cli_usability.py::test_human_phone_status_treats_unexpected_state_as_unknown
+      - tests/test_cli_usability.py::test_unconfigured_status_is_observed_and_has_concrete_next_actions
+      - tests/test_cli_usability.py::test_disabled_status_does_not_query_daemon_and_is_not_failure
+  implementation_refs:
+  - src/hfp_mcp/cli_parser.py
+  - src/hfp_mcp/phone_cli.py
+  - src/hfp_mcp/diagnostics.py
+  - setup/cli.py
+  - setup/status.py
+  - tests/test_cli_usability.py
+  - tests/test_diagnostics.py
+  - tests/test_lifecycle_commands.py
+  blocker: null
+  completed_on: '2026-11-27'
+  completion_note: The scoped CLI usability contract is complete. Managed lifecycle/status commands
+    and their source tests do not complete OPS-01 shared owner HTTP/tool readiness, final rollout,
+    provider/live-call acceptance or deferred exact run identity under COMPAT-02.
 - id: TASK-01
   title: Missing native-job verification status
   kind: implementation

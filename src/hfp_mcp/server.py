@@ -61,6 +61,7 @@ from .callbacks import CallbackScheduler
 from .bluez.agent import HFPAgent, register_agent, unregister_agent
 from .bluez.manager import BlueZManager
 from .bluez.profile import HFPProfile, register_hfp_profile, unregister_hfp_profile
+from .lifecycle_guard import managed_action
 from .config import (
     AUDIO_CHANNELS,
     AUDIO_SAMPLE_RATE,
@@ -1461,7 +1462,7 @@ def _package_version() -> str:
     try:
         return version("hfp-mcp")
     except PackageNotFoundError:
-        return "0.1.1rc2"
+        return "0.1.1rc3"
 
 
 @mcp.tool()
@@ -1741,6 +1742,7 @@ async def place_call(
     return await _place_call(number, request_id, timeout_seconds, cancel_on_timeout)
 
 
+@managed_action
 async def _place_call(number, request_id, timeout_seconds=30.0, cancel_on_timeout=True, *, outbound=None):
     """Shared call control; only interactive admission supplies owner context."""
     try:
@@ -2082,6 +2084,7 @@ async def _recover_timed_out_connection(address: str) -> None:
 
 
 @mcp.tool()
+@managed_action
 async def connect_phone(address: str) -> dict:
     """
     Connect to a paired Android phone by Bluetooth address (AA:BB:CC:DD:EE:FF).
@@ -2117,6 +2120,7 @@ async def _wait_for_status(predicate, timeout_seconds: float, interval: float = 
 
 
 @mcp.tool()
+@managed_action
 async def connect_and_wait(address: str, timeout_seconds: float = 15.0) -> dict:
     """
     Connect to a paired phone and wait until the HFP service-level connection is
@@ -2312,6 +2316,7 @@ async def _cancel_late_dial_intent(
     _clear_dial_intent(number, intent)
 
 
+@managed_action
 async def _dial_normalized(
     normalized: str,
     command_timeout_seconds: float,
@@ -2453,6 +2458,7 @@ async def dial_and_wait(number: str, timeout_seconds: float = 30.0) -> dict:
 
 
 @mcp.tool()
+@managed_action
 async def answer_call(
     call_id: str | None = None,
     request_id: str | None = None,
@@ -3603,6 +3609,7 @@ def _create_phone_controller(routing):
 
 
 @mcp.tool()
+@managed_action
 async def start_phone_call(number: str, request_id: str, purpose: str = "", *, workflow_brief: bool = False) -> dict:
     """Start an explicitly requested interactive call with an optional owner brief.
 

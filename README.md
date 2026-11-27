@@ -14,48 +14,72 @@ scheduling. In-call Hermes actions, background tasks, classic voice, and agent
 follow-up decisions require an exact run identity API that is still deferred.
 See [current feature availability](docs/compatibility.md#deferred-run-identity).
 
-## Upgrading an old installation: reset and reinstall
+## Install and manage Hermes Phone
 
-**The `0.1.1rc2` preview changes the installation layout. Older installations may
-break after updating the source. Use a clean reset and install the daemon and
-Hermes plugin together; old HFP data is not migrated.**
-
-From a checkout of the newest version, run these commands as the service user.
-The first command previews the cleanup; `--apply` permanently deletes HFP routes,
-credentials, notes, call/transcript history, recorded phone sessions and scheduled
-phone work. It stops affected services and leaves them stopped. It preserves
-unrelated Hermes settings, provider credentials, profiles, plugins, jobs and
-history, plus the phone's Bluetooth pairing.
+From a checkout of the newest version, run initial setup as your normal user:
 
 ```bash
-python3 setup/reset.py --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --check
-python3 setup/reset.py --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --apply
-sudo bash setup/install.sh --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
+python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
 ```
 
-The reset supports the standard local layout and recorded HFP profiles. It
-refuses active or unresolved work, ambiguous ownership and custom/shared storage
-paths. Resolve the reported blocker before retrying; do not delete the whole
-Hermes home, `state.db`, `cron/` directory or Bluetooth pairing. Preview performs
-no HFP data, service or dependency changes; Hermes may perform its normal launcher
-lease bookkeeping. The fresh installer performs normal host/Bluetooth setup.
+For an existing rc2 installation, bootstrap the new command with
+`python3 setup/cli.py update`. Installation/update creates
+`~/.local/bin/hfp-mcp`; add `~/.local/bin` to `PATH` if your shell does not already
+include it. Afterwards commands work from any directory without activating a
+virtual environment. Run the CLI without sudo; it requests administrator access
+only for host changes. Finish [phone, credential and caller-route setup](docs/install.md)
+after a fresh installation.
 
-After installation, [configure credentials and your caller routes](docs/install.md#5-set-credentials)
-again, including the Gemini API key and a new phone binding secret. Reuse the
-existing Hermes API key rather than changing unrelated clients. Then run:
+| Command | Purpose |
+| --- | --- |
+| `hfp-mcp status` | Readable installation, mode, audio, phone and work observations, with next actions; `--json` for automation |
+| `hfp-mcp doctor` | Detailed prerequisite checks; supports `--offline`, `--json` and `--hermes-home` |
+| `hfp-mcp enroll` | Open phone enrollment, then save the selected phone |
+| `hfp-mcp disable` | Stop HFP, pause owned phone work, restore normal Bluetooth audio and keep saved data |
+| `hfp-mcp enable` | Reclaim HFP and resume only unchanged, authorized future work paused by this CLI |
+| `hfp-mcp restart` | Restart an enabled daemon after configuration changes |
+| `hfp-mcp update` | Pull the current tracked Git branch and update the matched daemon/plugin pair |
+| `hfp-mcp reset --check` / `--apply` | Preview/apply destructive cleanup for a fresh installation |
+| `hfp-mcp uninstall --check` / `--apply` | Remove integration and owned host overrides; retain saved configuration/history |
+| `hfp-mcp uninstall --apply --purge` | Also delete saved HFP credentials, configuration and history |
+
+Disable, enable, restart, install and update also support `--check`. Reset and
+uninstall preview by default; deletion requires `--apply`. Missed times are never
+run as catch-up calls. Changed, expired or uncertain work stays held for explicit
+review. Uninstall cancels future phone work permanently, even when history is
+retained; reinstalling does not revive it.
+
+Updates follow the current branch's upstream, whether `main`, `development` or
+another tracked branch. Dirty, detached, untracked or diverged checkouts refuse
+source synchronization; nothing is force-reset or automatically stashed. Use
+`hfp-mcp update --no-pull` to install the selected checkout for local development,
+offline repair or source-archive installations. `update --check` does not fetch
+or change services.
+
+<a id="upgrading-an-old-installation-reset-and-reinstall"></a>
+
+### Reset for a fresh installation
+
+Legacy real-directory `.venv` installations are not migrated automatically. Use
+the source dispatcher if the global command is not installed:
 
 ```bash
-HERMES_HOME="$HOME/.hermes" hermes gateway start
-systemctl --user restart hfp-mcp.service
-.venv/bin/hfp-mcp route validate
-.venv/bin/hfp-mcp phone status
-.venv/bin/hfp-mcp doctor
+python3 setup/cli.py reset --check
+python3 setup/cli.py reset --apply
+python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
 ```
 
-With no caller routes, incoming calls are not admitted. A successful installation
-does not verify live calling or restore identity-dependent features. For later
-updates of the new layout, use the [ordinary updater](docs/maintenance.md#updating-an-installation);
-resetting is an explicit destructive action, never an automatic update step.
+Reset permanently deletes HFP credentials, routes, notes, call/transcript history,
+recorded phone sessions and scheduled work. It restores normal Bluetooth audio
+and keeps the recovery launcher so `hfp-mcp install` remains available after the
+daemon environment is removed. Unrelated Hermes data, provider settings, jobs,
+Bluetooth pairing and shared system packages remain. Unknown ownership, active
+or unresolved work and unsupported custom storage paths refuse cleanup.
+
+After reset/install, configure the phone, Gemini key, binding credentials and
+caller routes again. With no caller route, incoming calls are not admitted.
+A live service is not proof that calling or provider access works. See
+[maintenance](docs/maintenance.md) for recovery and ownership limits.
 
 ### What you can do
 - **Personal assistant:** Call Hermes to manage tasks and use your configured tools with normal approval safeguards. Calendar lookup and booking require an installed, authorized Hermes integration.
@@ -64,7 +88,7 @@ resetting is an explicit destructive action, never an automatic update step.
 
 **Start with [Installation](docs/install.md).** It covers Bluetooth pairing, the Hermes plugin, credentials, your first caller route and startup checks.
 
-Use [Configuration and operations](docs/phone-routing.md) for caller profiles, voice and approvals, and [Maintenance](docs/maintenance.md) for updates, backups and manual removal.
+Use [Configuration and operations](docs/phone-routing.md) for caller profiles, voice and approvals, and [Maintenance](docs/maintenance.md) for updates, backups and guarded removal.
 
 Use the single [routing example](setup/phone.example.yaml) for admin access and optional known-caller/guest routes. The [environment example](setup/hfp-mcp.env.example) keeps optional settings commented out with short explanations; enable only those you need.
 

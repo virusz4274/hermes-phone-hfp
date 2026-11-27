@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -166,24 +166,28 @@ def profile_inventory(home):
 
 def add_path(plan, path, *, link=False):
     path = safe_path(path, allow_link=link)
-    if path in {Path("/"), Path.home(), Path.home() / ".config", Path(plan["home"])}:
+    broad = {Path("/"), Path.home(), Path.home() / ".config"}
+    if plan["home"] is not None:
+        broad.add(Path(plan["home"]))
+    if path in broad:
         raise ValueError(f"Refusing broad reset target: {path}")
     if identity(path) is not None:
         plan["paths"].append({"path": str(path), "identity": identity(path), "link": link})
 
 
 def discover(repo, home):
-    repo, home = safe_path(repo), safe_path(home)
+    repo = safe_path(repo)
+    home = safe_path(home) if home is not None else None
     if not (repo / "pyproject.toml").is_file() or 'name = "hfp-mcp"' not in (repo / "pyproject.toml").read_text():
         raise ValueError("Run reset from the HFP source checkout")
-    if not (home / "config.yaml").is_file():
+    if home is not None and not (home / "config.yaml").is_file():
         raise ValueError("Choose an existing Hermes home with --hermes-home")
     config_root = Path.home() / ".config"
     state_root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     runtime_root = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-    plan = {"repo": str(repo), "home": str(home), "profiles": [], "paths": [], "env_files": []}
-    homes = [home]
-    if (home / "profiles").exists():
+    plan = {"repo": str(repo), "home": str(home) if home is not None else None, "profiles": [], "paths": [], "env_files": []}
+    homes = [home] if home is not None else []
+    if home is not None and (home / "profiles").exists():
         safe_path(home / "profiles")
         homes += [p for p in sorted((home / "profiles").iterdir()) if not p.name.startswith(".")
                   and ((p / "hfp-phone").exists() or any((p / "plugins" / name).exists() for name in PLUGIN_NAMES)
@@ -193,6 +197,9 @@ def discover(repo, home):
     if os.environ.get("HFP_MCP_ENV_FILE") and Path(os.environ["HFP_MCP_ENV_FILE"]).expanduser() != service_env:
         raise ValueError("Custom HFP_MCP_ENV_FILE requires manual ownership review; reset supports the standard layout")
     daemon_values = env_values(service_env)
+    for selected in (daemon_values.get("HFP_MCP_CONFIG"), os.environ.get("HFP_MCP_CONFIG")):
+        if selected and Path(selected).expanduser() != expected_config:
+            raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports ~/.config/hfp-mcp/config.yaml")
     configured_states = [daemon_values, os.environ]
     for profile in homes:
         safe_path(profile)
@@ -377,11 +384,19 @@ def native_inventory(info):
             import ast
             if script.exists():
                 tree = ast.parse(script.read_text())
-                if (len(tree.body) != 1 or not isinstance(tree.body[0], ast.Expr)
-                        or not isinstance(tree.body[0].value, ast.Call)):
+                body, function = tree.body, "print"
+                if len(body) == 2 and isinstance(body[0], ast.ImportFrom):
+                    imported = body[0]
+                    if (imported.module != "hfp_mcp.phone_workflow_runner" or imported.level
+                            or len(imported.names) != 1 or imported.names[0].name != "message_main"
+                            or imported.names[0].asname is not None):
+                        raise ValueError("Linked reminder script identity changed")
+                    body, function = body[1:], "message_main"
+                if (len(body) != 1 or not isinstance(body[0], ast.Expr)
+                        or not isinstance(body[0].value, ast.Call)):
                     raise ValueError("Linked reminder script identity changed")
-                call = tree.body[0].value
-                if (not isinstance(call.func, ast.Name) or call.func.id != "print" or call.keywords
+                call = body[0].value
+                if (not isinstance(call.func, ast.Name) or call.func.id != function or call.keywords
                         or len(call.args) != 1 or not isinstance(call.args[0], ast.Constant)
                         or not isinstance(call.args[0].value, str) or not call.args[0].value.startswith("Reminder: ")):
                     raise ValueError("Linked reminder script identity changed")
@@ -568,7 +583,7 @@ def remove_path(item):
         path.unlink()
 
 
-def perform_reset(repo, home, launcher, *, apply=False):
+def perform_reset(repo, home, launcher, *, apply=False, _lock_held=False, _before_cleanup=None):
     plan = discover(repo, home)
     for i, info in enumerate(plan["profiles"]):
         plan["profiles"][i] = managed(launcher, info["home"], "inventory", info)
@@ -589,7 +604,7 @@ def perform_reset(repo, home, launcher, *, apply=False):
     if not apply:
         print("Run again with --apply to permanently discard these HFP files and records.")
         return plan
-    with runtime.update_lock(Path(repo)):
+    with nullcontext() if _lock_held else runtime.update_lock(Path(repo)):
         for item in plan["paths"]:
             safe_path(item["path"], allow_link=item["link"])
             current, expected = identity(Path(item["path"])), item["identity"]
@@ -607,6 +622,8 @@ def perform_reset(repo, home, launcher, *, apply=False):
         if runtime.service_state(runtime.DAEMON_UNIT):
             raise ValueError("HFP service is still running; cleanup refused")
         daemon_absent(plan["daemon_values"])
+        if _before_cleanup is not None:
+            _before_cleanup()
         # Repeat ledger discovery after shutdown to catch last-moment admissions.
         for info in plan["profiles"]:
             fresh = profile_inventory(Path(info["home"]))
@@ -648,7 +665,8 @@ def main(argv=None):
         if os.geteuid() == 0:
             parser.error("Run reset as the service user, without sudo")
         repo = Path(__file__).resolve().parents[1]
-        perform_reset(repo, args.hermes_home, args.hermes, apply=args.apply)
+        from setup.lifecycle import perform
+        perform(repo, "reset", check=not args.apply, home=args.hermes_home, launcher=args.hermes)
     except ValueError as exc:
         parser.exit(1, f"Reset refused: {exc}. No automatic rollback/replay was attempted.\n")
     except (OSError, KeyError, TypeError, SyntaxError, sqlite3.Error, subprocess.SubprocessError):

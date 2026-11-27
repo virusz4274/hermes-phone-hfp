@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import json
+import math
 import os
 import shutil
 import stat
@@ -26,6 +26,7 @@ from .enrollment import (
     set_phone_in_service_env,
 )
 from .settings import RuntimeConfig
+from .cli_parser import ControlResponseError, build_parser
 
 
 @dataclass(frozen=True)
@@ -35,14 +36,14 @@ class Check:
     detail: str
 
 
-def _command_ok(*command: str) -> tuple[bool, str]:
+def _command_ok(*command: str, timeout: float = 10) -> tuple[bool, str]:
     try:
         result = subprocess.run(
             command,
             check=False,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
@@ -72,20 +73,23 @@ def _daemon_health_url(config: RuntimeConfig) -> str:
     return f"{scheme}://{host}:{config.port}/healthz"
 
 
-def _fetch_daemon_health(config: RuntimeConfig) -> tuple[bool, str]:
+def _fetch_daemon_health(config: RuntimeConfig, *, timeout: float = 3) -> tuple[bool, str]:
     url = _daemon_health_url(config)
     try:
         with urlopen(
             Request(url, headers={"Accept": "application/json"}),
-            timeout=3,
+            timeout=timeout,
         ) as response:
             payload = json.loads(response.read(64 * 1024))
-    except (OSError, ValueError, HTTPError, URLError, json.JSONDecodeError) as exc:
-        return False, f"{url}: {exc}"
+    except (OSError, ValueError, HTTPError, URLError, json.JSONDecodeError):
+        return False, "Daemon unreachable or invalid health response; check the service and its endpoint"
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         return False, f"{url}: invalid health response"
     health = payload.get("health") if isinstance(payload.get("health"), dict) else {}
-    return True, f"{url}: bluez={health.get('bluez', 'unknown')}"
+    bluez = health.get("bluez")
+    if not isinstance(bluez, str) or bluez not in {"profile_ready", "ok", "released", "stopped", "starting", "error"}:
+        bluez = "unknown"
+    return True, f"{url}: bluez={bluez}"
 
 
 def run_doctor(
@@ -220,19 +224,12 @@ def run_doctor(
 
 
 def doctor_main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validate the HFP MCP deployment")
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument(
-        "--hermes-home",
-        type=Path,
-        help="Local Hermes profile home (default: HERMES_HOME or ~/.hermes)",
-    )
-    parser.add_argument(
-        "--offline",
-        action="store_true",
-        help="Check local prerequisites without HTTP requests",
-    )
-    args = parser.parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(["doctor", *(sys.argv[1:] if argv is None else argv)])
+    return _doctor(args)
+
+
+def _doctor(args) -> int:
     try:
         config = RuntimeConfig.load()
         checks = run_doctor(config, hermes_home=args.hermes_home, offline=args.offline)
@@ -253,37 +250,45 @@ def doctor_main(argv: Sequence[str] | None = None) -> int:
 
 
 def wait_live_main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Wait for the hfp-mcp user service and HTTP liveness endpoint"
-    )
-    parser.add_argument("--timeout", type=float, default=30.0)
-    args = parser.parse_args(argv)
-    if args.timeout <= 0 or args.timeout > 300:
+    parser = build_parser()
+    args = parser.parse_args(["wait-live", *(sys.argv[1:] if argv is None else argv)])
+    return _wait_live(args, parser=parser)
+
+
+def _wait_live(args, *, parser) -> int:
+    if not math.isfinite(args.timeout) or args.timeout <= 0 or args.timeout > 300:
         parser.error("--timeout must be greater than 0 and at most 300 seconds")
     try:
         config = RuntimeConfig.load()
-    except Exception as exc:
-        print(f"invalid hfp-mcp configuration: {exc}", file=sys.stderr)
-        return 1
+    except Exception:
+        print("hfp-mcp wait-live: invalid configuration; run hfp-mcp doctor and route validate", file=sys.stderr)
+        return 2
     deadline = time.monotonic() + args.timeout
     last_detail = "service has not started"
     while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         service_ok, service_detail = _command_ok(
-            "systemctl", "--user", "is-active", "hfp-mcp.service"
+            "systemctl", "--user", "is-active", "hfp-mcp.service", timeout=min(10, remaining),
         )
-        health_ok, health_detail = _fetch_daemon_health(config)
-        last_detail = health_detail or service_detail or last_detail
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        health_ok, health_detail = _fetch_daemon_health(config, timeout=min(3, remaining))
+        last_detail = "daemon health endpoint is unavailable" if service_ok else "service is not running"
         if service_ok and health_ok:
             print(f"hfp-mcp is live: {health_detail}")
             return 0
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            print(
-                f"hfp-mcp did not become live within {args.timeout:g}s: {last_detail}",
-                file=sys.stderr,
-            )
-            return 1
+            break
         time.sleep(min(0.5, remaining))
+    print(
+        f"hfp-mcp did not become live within {args.timeout:g}s: {last_detail}",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _paired_hfp_addresses() -> list[str]:
@@ -315,11 +320,12 @@ def _find_enrolled_hfp_phone() -> str | None:
 
 
 def enroll_main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Temporarily enable Bluetooth enrollment"
-    )
-    parser.add_argument("--timeout", type=int, default=180)
-    args = parser.parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(["enroll", *(sys.argv[1:] if argv is None else argv)])
+    return _enroll(args, parser=parser)
+
+
+def _enroll(args, *, parser) -> int:
     if args.timeout < 30 or args.timeout > 600:
         parser.error("--timeout must be between 30 and 600 seconds")
     if not shutil.which("bluetoothctl"):
@@ -356,8 +362,8 @@ def enroll_main(argv: Sequence[str] | None = None) -> int:
             time.sleep(min(1.0, deadline - time.monotonic()))
     except KeyboardInterrupt:
         pass
-    except Exception as exc:
-        print(str(exc), file=sys.stderr)
+    except Exception:
+        print("Phone enrollment could not complete; check Bluetooth and the service, then retry", file=sys.stderr)
         return 1
     finally:
         close_gate()
@@ -390,31 +396,41 @@ def enroll_main(argv: Sequence[str] | None = None) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in {"route", "caller", "phone", "transcript"}:
-        from .phone_cli import main as phone_main
-
-        return phone_main(argv)
-    parser = argparse.ArgumentParser(prog="hfp-mcp")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-    for name, help_text in {
-        "route": "Validate or explain caller routing",
-        "caller": "Inspect or forget caller notes",
-        "phone": "Check phone status or respond to an approval",
-        "transcript": "List or export retained call transcripts",
-    }.items():
-        subparsers.add_parser(name, help=help_text)
-    subparsers.add_parser("doctor")
-    wait_live = subparsers.add_parser("wait-live")
-    wait_live.add_argument("--timeout", type=float, default=30.0)
-    enroll = subparsers.add_parser("enroll")
-    enroll.add_argument("--timeout", type=int, default=180)
-    args, remaining = parser.parse_known_args(argv)
-    if args.command == "doctor":
-        return doctor_main(remaining)
-    if args.command == "wait-live":
-        return wait_live_main(["--timeout", str(args.timeout), *remaining])
-    return enroll_main(["--timeout", str(args.timeout), *remaining])
+    parser = build_parser()
+    args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    try:
+        if args.command == "doctor":
+            return _doctor(args)
+        if args.command == "wait-live":
+            return _wait_live(args, parser=parser)
+        if args.command == "enroll":
+            return _enroll(args, parser=parser)
+        from .phone_cli import execute
+        return execute(args, parser=parser)
+    except KeyboardInterrupt:
+        print("hfp-mcp: interrupted", file=sys.stderr)
+        return 130
+    except HTTPError as exc:
+        detail = "authentication rejected; check daemon credentials" if exc.code in (401, 403) else f"daemon returned HTTP {exc.code}; run hfp-mcp doctor"
+    except (URLError, TimeoutError):
+        detail = "daemon unreachable or timed out; check the service and endpoint"
+    except json.JSONDecodeError:
+        detail = "daemon returned invalid JSON; run hfp-mcp doctor"
+    except FileExistsError:
+        detail = "output already exists; choose a new --output path"
+    except PermissionError:
+        detail = "access denied; check private file ownership and permissions"
+    except ControlResponseError:
+        detail = "daemon returned an invalid response; run hfp-mcp doctor"
+    except (OSError, RuntimeError):
+        detail = "required configuration, credentials or service unavailable; run hfp-mcp doctor"
+    except ValueError:
+        print("hfp-mcp: invalid configuration or value; run hfp-mcp route validate", file=sys.stderr)
+        return 2
+    except (KeyError, TypeError, AttributeError):
+        detail = "daemon returned an invalid response; run hfp-mcp doctor"
+    print(f"hfp-mcp: {detail}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import math
 from datetime import datetime, timezone
 from .hermes_compat import gateway_destination
 from .phone_messages import subject
+from .lifecycle_guard import managed_action
 
 
 def same_instant(left, right):
@@ -50,6 +51,7 @@ def telegram_destination():
     return 'telegram'
 
 
+@managed_action
 def create_reminder(purpose, run_at, *, callback=False, destination=None):
     from tools.cronjob_tools import cronjob
     from hermes_constants import get_hermes_home
@@ -64,7 +66,8 @@ def create_reminder(purpose, run_at, *, callback=False, destination=None):
     scripts = Path(get_hermes_home()) / 'scripts'
     scripts.mkdir(mode=0o700, parents=True, exist_ok=True)
     script = scripts / marker
-    content = 'print(' + repr(message) + ')\n'
+    content = ('from hfp_mcp.phone_workflow_runner import message_main\nmessage_main('
+               + repr(message) + ')\n')
     if script.exists():
         if script.is_symlink() or script.read_text() != content:
             raise PermissionError('reminder script identity changed')
@@ -116,6 +119,7 @@ def read_reminder(job_id, requested_run_at):
         return {'verified': False, 'run_at': None, 'error': 'Reminder read-back unavailable'}
 
 
+@managed_action
 def move_reminder(job_id, requested_run_at):
     # Use Hermes's per-job firing fence and store lock so a scheduler cannot
     # claim the old occurrence between the eligibility read and schedule write.

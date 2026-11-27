@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from setup import runtime, update
+from setup import runtime, update, management, lifecycle
 
 
 def record(home=None):
@@ -39,6 +39,14 @@ def contents(root):
 def deployment(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
+    (repo / "setup").mkdir()
+    (repo / "setup/cli.py").write_text("# disposable host dispatcher\n")
+    (repo / "pyproject.toml").write_text('[project]\nname = "hfp-mcp"\n')
+    service_home = tmp_path / "service-user"
+    service_home.mkdir()
+    monkeypatch.setenv("HOME", str(service_home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(service_home / ".local/state"))
+    monkeypatch.setenv("HFP_MCP_MANAGEMENT_FILE", str(service_home / ".local/state/hfp-mcp-management/state.json"))
     home = tmp_path / "hermes"
     home.mkdir()
     (home / "config.yaml").write_text("model: keep\n")
@@ -76,6 +84,8 @@ def deployment(tmp_path, monkeypatch):
             states[runtime.GATEWAY_UNIT] = True
         elif str(repo / "setup/install_hermes.py") in command and failure["step"] == "plugin":
             raise subprocess.CalledProcessError(1, command)
+        elif str(repo / "scripts/check_hermes.py") in command and failure["step"] == "compatibility":
+            raise subprocess.CalledProcessError(1, command)
         return subprocess.CompletedProcess(command, 0)
 
     def service(action, unit):
@@ -83,6 +93,8 @@ def deployment(tmp_path, monkeypatch):
         states[unit] = action == "start"
 
     def cleanup(command, **kwargs):
+        if command[:4] == ["systemctl", "--user", "is-enabled", "--quiet"]:
+            return subprocess.CompletedProcess(command, 0 if states[runtime.DAEMON_UNIT] else 1)
         assert command[:3] == ["systemctl", "--user", "stop"]
         service("stop", command[3])
         return subprocess.CompletedProcess(command, 0)
@@ -104,6 +116,16 @@ def deployment(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "systemctl", service)
     monkeypatch.setattr(update, "hermes_running", lambda _: states[runtime.GATEWAY_UNIT])
     monkeypatch.setattr(update.subprocess, "run", cleanup)
+    def pause(repo, record):
+        commands.append(["lifecycle", "pause"])
+        return management.close_installation(repo)
+    def finish(repo, record):
+        commands.append(["lifecycle", "resume"])
+        return management.finish_installation(repo)
+    monkeypatch.setattr(lifecycle, "pause_for_update", pause)
+    monkeypatch.setattr(lifecycle, "verify_update_quiescent", lambda *args: commands.append(["lifecycle", "verify"]))
+    monkeypatch.setattr(lifecycle, "finish_update", finish)
+    monkeypatch.setattr(management, "sync_management_environment", lambda repo: None)
     return repo, home, old, states, commands, failure
 
 
@@ -142,6 +164,38 @@ def test_repeat_update_retains_python_gemini_data_and_previous_venvs(deployment)
     second, _ = runtime.read_installation(repo)
     assert second != first and first.exists() and old.exists()
     assert contents(home) == saved
+
+
+def test_update_publishes_dependencies_before_check_and_fenced_resume(deployment):
+    repo, home, old, states, commands, failure = deployment
+    update.perform_update(repo)
+    publish = next(i for i, command in enumerate(commands) if str(repo / "setup/install_hermes.py") in command)
+    check = next(i for i, command in enumerate(commands) if str(repo / "scripts/check_hermes.py") in command)
+    restart = next(i for i, command in enumerate(commands) if command[-2:] == ["gateway", "start"])
+    assert commands.index(["lifecycle", "pause"]) < publish < check < restart < commands.index(["lifecycle", "resume"])
+    assert management.read_state()["admissions_closed"] is False
+    assert management.launcher_path().is_file()
+
+
+def test_dependency_sensitive_compatibility_failure_keeps_closed_and_stopped(deployment):
+    repo, home, old, states, commands, failure = deployment
+    failure["step"] = "compatibility"
+    with pytest.raises(subprocess.CalledProcessError):
+        update.perform_update(repo)
+    assert not any(states.values())
+    assert management.read_state()["admissions_closed"] is True
+    assert ["lifecycle", "resume"] not in commands
+
+
+def test_preparation_failure_preserves_live_admission_and_publishes_no_launcher(deployment):
+    repo, home, old, states, commands, failure = deployment
+    failure["step"] = "dependencies"
+    with pytest.raises(subprocess.CalledProcessError):
+        update.perform_update(repo)
+    assert all(states.values())
+    assert management.read_state()["admissions_closed"] is False
+    assert ["lifecycle", "pause"] not in commands
+    assert not management.launcher_path().exists()
 
 
 def test_check_is_read_only_and_never_bootstraps_hermes_or_builds(deployment):
@@ -295,7 +349,7 @@ def test_candidate_readiness_failure_is_reported(deployment, monkeypatch):
     repo, home, old, states, commands, failure = deployment
     original = update.wait_ready
     def fail_health(python, mode, **kwargs):
-        if mode == "daemon":
+        if mode == "daemon-live":
             raise ValueError("not ready")
         return {"idle": True, "tasks_unavailable": False}
     monkeypatch.setattr(runtime, "app_probe", fail_health)
@@ -352,3 +406,30 @@ def test_malformed_record_is_diagnosed(tmp_path):
     with pytest.raises(ValueError, match="Invalid installation record"):
         runtime.read_installation(tmp_path)
     assert old.exists()
+
+
+def test_update_retry_restores_original_service_activity(deployment):
+    repo, home, old, states, commands, failure = deployment
+    failure["step"] = "plugin"
+    with pytest.raises(subprocess.CalledProcessError):
+        update.perform_update(repo)
+    assert not any(states.values())
+    operation = management.read_state()["operation"]
+    assert operation["previous_services"] == {"daemon": True, "gateway": True}
+    failure["step"] = None
+    update.perform_update(repo)
+    assert all(states.values())
+    assert management.read_state()["admissions_closed"] is False
+
+
+def test_lost_response_after_fenced_update_commit_does_not_stop_new_calls(deployment, monkeypatch):
+    repo, home, old, states, commands, failure = deployment
+    def completed_but_response_lost(repo, record):
+        management.finish_installation(repo)
+        raise TimeoutError("completion response unavailable")
+    monkeypatch.setattr(lifecycle, "finish_update", completed_but_response_lost)
+    update.perform_update(repo)
+    assert all(states.values())
+    state = management.read_state()
+    assert state["last_operation"]["action"] == "update" and state["last_operation"]["complete"]
+    assert state["admissions_closed"] is False and state["operation"] is None

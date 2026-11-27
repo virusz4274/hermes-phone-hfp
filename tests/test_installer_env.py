@@ -206,9 +206,10 @@ def test_installer_supports_wireplumber_04_and_05_formats():
     root = Path(__file__).resolve().parents[1]
     script = (root / "setup/install.sh").read_text()
 
-    assert "dpkg --compare-versions" in script
-    assert "/etc/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua" in script
-    assert "/etc/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf" in script
+    from setup import host_lifecycle
+    assert "host_lifecycle.py" in script
+    assert host_lifecycle.FILES["wireplumber04"] == "etc/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua"
+    assert host_lifecycle.FILES["wireplumber05"] == "etc/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf"
     assert (root / "setup/90-hfp-mcp.lua").exists()
     lua_policy = (root / "setup/90-hfp-mcp.lua").read_text()
     assert 'bluez_monitor.properties["bluez5.roles"] =' in lua_policy
@@ -221,7 +222,11 @@ def test_installer_renders_dbus_policy_for_the_exact_service_account():
     policy = (root / "setup/bluetooth-policy.conf").read_text()
 
     assert 'policy user="__SERVICE_USER__"' in policy
-    assert 'sed "s/__SERVICE_USER__/$SERVICE_USER/g"' in script
+    assert '"$SCRIPT_DIR/host_lifecycle.py"' in script
+    from setup import host_lifecycle
+    rendered = host_lifecycle.policy_template(root, "fixture-service")
+    assert b'policy user="fixture-service"' in rendered
+    assert b"__SERVICE_USER__" not in rendered
 
 
 def test_installer_verifies_daemon_liveness_and_user_local_hermes():

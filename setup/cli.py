@@ -1,0 +1,163 @@
+#!/usr/bin/python3
+"""Stable Hermes Phone host command; runtime recovery never imports daemon dependencies."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import pwd
+import runpy
+import shutil
+import subprocess
+import sys
+
+MANAGEMENT_PROTOCOL = 1
+RESUME_ENV = "HFP_MCP_UPDATE_RESUME"
+HOST_PYTHON = "/usr/bin/python3"
+
+sys.dont_write_bytecode = True
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+
+def parser():
+    grammar = runpy.run_path(str(REPO / "src/hfp_mcp/cli_parser.py"))
+    return grammar["build_parser"](managed=True)
+
+
+def management_location(repo):
+    """Read the installation pointer before consulting process-specific XDG state."""
+    saved = None
+    from setup import management, runtime
+    try:
+        _, value = runtime.read_installation(repo)
+        saved = value.get("management_file")
+    except (OSError, ValueError):
+        pass  # Broken environment recovery can still use the saved launcher location.
+    if saved is not None:
+        if not isinstance(saved, str):
+            raise ValueError("Invalid recorded HFP management state path")
+        saved = str(management.gate._safe(saved))
+        explicit = os.environ.get("HFP_MCP_MANAGEMENT_FILE")
+        if explicit and str(management.gate._safe(explicit)) != saved:
+            raise ValueError("Management state location differs from this installation's recorded path")
+        os.environ["HFP_MCP_MANAGEMENT_FILE"] = saved
+    else:
+        os.environ["HFP_MCP_MANAGEMENT_FILE"] = str(management.gate._safe(management.state_path()))
+
+
+def runtime_command(repo, argv):
+    from setup import runtime
+    try:
+        environment, _ = runtime.read_installation(repo)
+    except (OSError, ValueError):
+        raise ValueError("No usable daemon environment; use hfp-mcp install, or update --no-pull to repair a recorded installation") from None
+    python = environment / "bin/python"
+    if not python.is_file():
+        raise ValueError("Daemon Python is missing; use hfp-mcp update --no-pull to repair it")
+    os.execv(str(python), [str(python), "-I", "-B", "-m", "hfp_mcp.diagnostics", *argv])
+
+
+def install(repo, args):
+    from setup import management, runtime
+    management.validate_launcher(repo)
+    command = ["bash", str(repo / "setup/install.sh"), "--python", args.python]
+    if args.with_gemini:
+        command.append("--with-gemini")
+    if args.hermes_home is not None:
+        launcher = shutil.which(str(Path(args.hermes).expanduser()))
+        if not launcher:
+            raise ValueError("Managed Hermes launcher not found; select it with --hermes")
+        command += ["--hermes-home", str(args.hermes_home.expanduser().absolute()), "--hermes", launcher]
+    if args.check:
+        command.append("--check")
+    else:
+        # Keep the host CLI and all Hermes/user state outside sudo. The explicit
+        # installer is the privileged host operation, with the caller pinned.
+        command = ["sudo", "--", "env", "SERVICE_USER=" + pwd.getpwuid(os.getuid()).pw_name,
+                   "HFP_MCP_MANAGEMENT_FILE=" + str(management.state_path()), *command]
+    if args.check:
+        subprocess.run(command, check=True)
+    else:
+        # Keep the user-owned lock in this process across the entire sudo host
+        # installer; never open a user-controlled lock as root.
+        with runtime.update_lock(repo):
+            management.validate_launcher(repo)
+            subprocess.run(command, check=True)
+    if not args.check and str(management.launcher_path().parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        print('Installed ~/.local/bin/hfp-mcp. Add it to PATH: export PATH="$HOME/.local/bin:$PATH"')
+
+
+def update_command(repo, args, argv):
+    from setup import git_update, management, runtime, update
+    resume = os.environ.pop(RESUME_ENV, None)
+    if resume is not None:
+        try:
+            phase = json.loads(resume)
+            descriptor = phase["fd"]
+            if (not isinstance(phase, dict) or type(descriptor) is not int or descriptor < 3
+                    or phase.get("repo") != str(repo) or args.check):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise ValueError("Invalid internal source-update continuation") from None
+        runtime.validate_update_lock(repo, descriptor)
+        try:
+            git_update.validate_prepared(repo, phase.get("source") or {}, no_pull=args.no_pull)
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return update.perform_update(repo, python=args.python, inherited_lock_fd=descriptor)
+    if args.check:
+        source = git_update.inspect(repo, no_pull=args.no_pull)
+        print("Source:", source["source_sync"])
+        return update.perform_update(repo, python=args.python, check=True)
+    with runtime.update_lock(repo) as lock:
+        management.validate_launcher(repo)
+        source = git_update.synchronize(repo, no_pull=args.no_pull)
+        print("Source:", source["source_sync"], flush=True)
+        environment = {**os.environ, RESUME_ENV: json.dumps({"fd": lock.fileno(), "repo": str(repo), "source": source})}
+        os.set_inheritable(lock.fileno(), True)
+        try:
+            os.execve(HOST_PYTHON, [HOST_PYTHON, "-I", "-B", str(repo / "setup/cli.py"), *argv], environment)
+        finally:
+            os.set_inheritable(lock.fileno(), False)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    grammar = parser()
+    args = grammar.parse_args(argv)
+    if os.geteuid() == 0:
+        grammar.error("Run hfp-mcp as the service user; it requests privilege only for host changes")
+    try:
+        management_location(REPO)
+        if args.command == "install":
+            install(REPO, args)
+        elif args.command == "update":
+            update_command(REPO, args, argv)
+        elif args.command == "status":
+            from setup import status
+            return status.main(["--json"] if args.json else [], repo=REPO)
+        elif args.command in {"enable", "disable", "restart", "reset", "uninstall"}:
+            from setup import lifecycle
+            destructive = args.command in {"reset", "uninstall"}
+            lifecycle.perform(REPO, args.command,
+                              check=(not args.apply if destructive else args.check),
+                              purge=getattr(args, "purge", False),
+                              home=getattr(args, "hermes_home", None),
+                              launcher=getattr(args, "hermes", None))
+        else:
+            runtime_command(REPO, argv)
+        return 0
+    except subprocess.CalledProcessError as exc:
+        print(f"hfp-mcp: command failed (exit {exc.returncode}); inspect the reported operation before retrying", file=sys.stderr)
+    except (OSError, ValueError, ImportError, subprocess.SubprocessError) as exc:
+        # Our host modules produce safe errors; never render captured native output.
+        message = str(exc) if isinstance(exc, ValueError) else "operation unavailable; check installation, permissions and service state"
+        print("hfp-mcp: " + message, file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,6 +1,6 @@
 # Installation
 
-This guide installs Hermes Phone from a fresh checkout on one Linux machine. Run commands from the repository root as the user who will own the phone service. Use `sudo` only for the Bluetooth installer.
+This guide installs Hermes Phone from a fresh checkout on one Linux machine. Run commands from the repository root as the user who will own the phone service. The management command requests administrator access for host setup.
 
 ```bash
 git clone --branch main https://github.com/virusz4274/hermes-phone-hfp.git
@@ -8,8 +8,9 @@ cd hermes-phone-hfp
 ```
 
 `main` is the supported installation branch. It moves forward as fixes are merged;
-updates remain manual. Select or pull the desired revision, then run
-`python3 setup/update.py` for an installation using the new layout. Installed
+updates remain explicitly invoked. After installation, `hfp-mcp update` pulls the
+current branch's configured upstream with a clean, fast-forward-only update and
+rebuilds the installed components. Installed
 daemon code comes from a wheel, so pulling alone does not change it. See
 [Maintenance](maintenance.md) for updates and legacy clean reinstalls.
 
@@ -36,8 +37,8 @@ The daemon uses narrowband CVSD audio: 8 kHz, mono, signed 16-bit PCM. mSBC wide
 For Gemini Live:
 
 ```bash
-sudo bash setup/install.sh --check
-sudo bash setup/install.sh --with-gemini --hermes-home ~/.hermes --hermes hermes
+python3 setup/cli.py install --check
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --hermes hermes
 ```
 
 For classic STT/TTS only, omit `--with-gemini`.
@@ -50,6 +51,13 @@ stops/restarts a previously running user gateway through Hermes's activity guard
 it never forces interruption of active work. Omit `--hermes-home` for daemon-only
 setup, or if you will install the plugin separately in step 3.
 
+Installation publishes `~/.local/bin/hfp-mcp`, which works outside the checkout
+and survives a missing daemon environment. Add `~/.local/bin` to your shell's
+`PATH` if needed. Keep the source checkout at its recorded path. For an existing
+rc2 installation, bootstrap this launcher with `python3 setup/cli.py update`.
+Use `hfp-mcp disable` to stop phone assistance and restore normal Bluetooth audio;
+`hfp-mcp enable` restores it. Neither command deletes your data or Bluetooth bonds.
+
 The service user's host Python (default `/usr/bin/python3`) creates a
 `--system-site-packages` venv at its final `.venv-<id>` path. A stable `.venv`
 symlink selects it. Package building and non-editable wheel installation run as
@@ -58,7 +66,7 @@ that user, not root. Select another already installed, supported interpreter wit
 installer does not download Python or use Hermes's interpreter for Bluetooth.
 
 `--check` performs preflight only and refuses existing layouts rather than
-migrating them. Use `python3 setup/update.py --check` for new-layout installations.
+migrating them. Use `hfp-mcp update --check` for new-layout installations.
 Before changes, the fresh installer prints a private
 configuration backup location. See [recovery](maintenance.md#recovering-a-failed-installation).
 
@@ -74,7 +82,7 @@ If the installer did not adopt an already paired phone, open a pairing window
 while no call is active:
 
 ```bash
-.venv/bin/hfp-mcp enroll --timeout 180
+hfp-mcp enroll --timeout 180
 ```
 
 While that command is running:
@@ -93,7 +101,7 @@ The timeout may be set between 30 and 600 seconds.
 After enrollment completes, check the daemon and handset:
 
 ```bash
-.venv/bin/hfp-mcp doctor
+hfp-mcp doctor
 ```
 
 BlueZ stores the Bluetooth bond and keys. `HFP_PHONE_ADDRESS` selects which
@@ -257,8 +265,8 @@ See [transcript access and exports](phone-routing.md#full-call-transcripts-and-t
 Validate the configuration without contacting models or placing a call:
 
 ```bash
-.venv/bin/hfp-mcp route validate
-.venv/bin/hfp-mcp route explain +919876543210
+hfp-mcp route validate
+hfp-mcp route explain +919876543210
 ```
 
 Use your configured number in the second command. Check the selected profile, policy and voice backend.
@@ -266,9 +274,9 @@ Use your configured number in the second command. Check the selected profile, po
 Start the existing Hermes gateway with `hermes gateway` in a separate terminal and leave it running, or use `hermes gateway restart` if you already run its installed gateway service. The HFP installers do not install Hermes itself or create its gateway service. Then reload the daemon configuration:
 
 ```bash
-systemctl --user restart hfp-mcp.service
-.venv/bin/hfp-mcp phone status
-.venv/bin/hfp-mcp doctor
+hfp-mcp restart
+hfp-mcp status
+hfp-mcp doctor
 ```
 
 Phone status should show `enabled: true` and `state: idle` between calls. This confirms that routing is loaded; run `doctor` to check gateway credentials, profile identity, required capabilities, and local voice prerequisites before a call. Provider access and audio quality still require a live test. Keep the Hermes gateway running while using phone assistance.
@@ -310,17 +318,18 @@ does not repair an existing venv layout or recover deleted provider credentials.
 For adding profiles, caller notes, approval commands and extension APIs, continue with [Configuration and operations](phone-routing.md).
 
 For updates, backups or removal, follow [Maintenance](maintenance.md). Routine
-updates run only when you invoke `python3 setup/update.py`; full uninstall remains
-manual. Legacy real-directory `.venv` installs require a clean reinstall.
+updates run only when you invoke `hfp-mcp update`. `hfp-mcp uninstall` previews
+removal; add `--apply` to remove the installation while keeping saved HFP data,
+or `--apply --purge` to delete that data too. Legacy real-directory `.venv`
+installs require a clean reinstall.
 
 ### Updating task coordination
 
 Existing installations do not need Bluetooth re-enrollment for this update. Back up
 `calls.db`, the selected Hermes home's `hfp-phone/` and `state.db` together inside
-`.local-backups/`, then update the Python package in both runtimes (the daemon's
-editable install already follows this checkout). Use the existing Hermes installer
-if its plugin entry point is missing. Restart `hermes-gateway.service` and
-`hfp-mcp.service` after calls and unfinished tasks have settled.
+`.local-backups/`, then use `hfp-mcp update` to rebuild the daemon wheel and publish
+the matching plugin through Hermes PM. Calls and unfinished tasks must settle
+before cutover; pulling source alone does not change either installed runtime.
 
 The changes are additive and preserve conversation/session history. Set
 `phone.max_phone_tasks: 2` and `phone.background_task_minutes: 30`, and opt in with

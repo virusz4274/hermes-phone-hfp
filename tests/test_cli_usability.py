@@ -1,0 +1,375 @@
+"""Public help, output compatibility, bounded reads and secret-safe CLI failures."""
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
+
+import pytest
+
+from hfp_mcp import diagnostics, phone_cli
+from hfp_mcp.cli_parser import build_parser
+from hfp_mcp.settings import RuntimeConfig
+from setup import status
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(("arguments", "options"), [
+    (["--help"], ["status", "install", "enable", "disable", "restart", "update", "reset", "uninstall", "doctor"]),
+    (["doctor", "--help"], ["--json", "--offline", "--hermes-home"]),
+    (["install", "--help"], ["--with-gemini", "--python", "--hermes-home", "--hermes", "--check"]),
+    (["update", "--help"], ["--check", "--no-pull", "--python"]),
+    (["reset", "--help"], ["--check", "--apply", "--hermes-home"]),
+    (["uninstall", "--help"], ["--check", "--apply", "--purge"]),
+    (["phone", "--help"], ["--human", "--json", "--request-id"]),
+    (["enroll", "--help"], ["--timeout"]),
+    (["--version"], ["hfp-mcp"]),
+])
+def test_host_help_and_version_need_no_app_dependencies_or_user_state(tmp_path, arguments, options):
+    home = tmp_path / "empty home"
+    home.mkdir()
+    source = """
+import importlib.abc, runpy, sys
+class NoApplication(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'hfp_mcp', 'yaml', 'starlette', 'httpx', 'dbus', 'gi', 'google'}:
+            raise AssertionError('application import during help: ' + fullname)
+sys.meta_path.insert(0, NoApplication())
+parser = runpy.run_path(sys.argv[1])['build_parser'](managed=True)
+parser.parse_args(sys.argv[2:])
+"""
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", source,
+                             str(ROOT / "src/hfp_mcp/cli_parser.py"), *arguments],
+                            env={"HOME": str(home)}, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert all(option in result.stdout for option in options)
+    assert not list(home.iterdir())
+
+
+def test_portable_cli_does_not_advertise_host_management(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        build_parser().parse_args(["--help"])
+    assert stopped.value.code == 0
+    help_text = capsys.readouterr().out
+    for command in ("enable", "disable", "restart", "uninstall"):
+        assert command not in help_text
+    with pytest.raises(SystemExit) as rejected:
+        build_parser().parse_args(["enable"])
+    assert rejected.value.code == 2
+
+
+def test_destructive_modes_are_explicit_and_mutually_exclusive():
+    for command in ("reset", "uninstall"):
+        args = build_parser(managed=True).parse_args([command])
+        assert not args.check and not args.apply
+        with pytest.raises(SystemExit) as rejected:
+            build_parser(managed=True).parse_args([command, "--check", "--apply"])
+        assert rejected.value.code == 2
+
+
+def test_runtime_doctor_help_has_all_flags_without_loading_configuration(monkeypatch, capsys):
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: pytest.fail("help loaded private configuration"))
+    with pytest.raises(SystemExit) as stopped:
+        diagnostics.main(["doctor", "--help"])
+    assert stopped.value.code == 0
+    output = capsys.readouterr().out
+    assert all(option in output for option in ("--json", "--offline", "--hermes-home"))
+
+
+def test_doctor_json_list_and_diagnostic_exit_are_compatible(monkeypatch, capsys):
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: RuntimeConfig())
+    checks = [diagnostics.Check("service", "ok", "active"), diagnostics.Check("phone", "warning", "not configured")]
+    monkeypatch.setattr(diagnostics, "run_doctor", lambda *a, **kw: checks)
+    assert diagnostics.main(["doctor", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [vars(check) for check in checks]
+    checks.append(diagnostics.Check("configuration", "error", "invalid"))
+    assert diagnostics.main(["doctor", "--json"]) == 1
+
+
+def test_phone_json_is_unchanged_and_status_read_is_bounded(monkeypatch, capsys):
+    result = {"enabled": True, "state": "idle", "custom_existing_field": [1, "preserve"]}
+    calls = []
+    monkeypatch.setattr(phone_cli, "control", lambda path, **kw: calls.append((path, kw)) or result)
+    assert diagnostics.main(["phone", "status"]) == 0
+    assert json.loads(capsys.readouterr().out) == result
+    assert calls == [("/v1/phone", {"timeout": 5})]
+    assert diagnostics.main(["phone", "status", "--human"]) == 0
+    output = capsys.readouterr().out
+    assert "Automatic routing: enabled" in output and "Phone assistant: idle" in output
+    assert "custom_existing_field" not in output
+
+
+def test_human_phone_status_treats_unexpected_state_as_unknown(monkeypatch, capsys):
+    monkeypatch.setattr(phone_cli, "control", lambda *a, **kw: {"enabled": True, "state": {"private": "SECRET"}})
+    assert diagnostics.main(["phone", "status", "--human"]) == 0
+    assert "Phone assistant: unknown" in capsys.readouterr().out
+
+
+def test_malformed_status_object_is_not_printed_as_success(monkeypatch, capsys):
+    monkeypatch.setattr(phone_cli, "control", lambda *a, **kw: {"error": "SECRET"})
+    assert diagnostics.main(["phone", "status"]) == 1
+    output = capsys.readouterr()
+    assert not output.out and "SECRET" not in output.err
+    assert "invalid response" in output.err
+
+
+def test_control_default_mutation_timeout_and_single_attempt_are_preserved(monkeypatch, capsys):
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: SimpleNamespace(
+        bearer_token="synthetic-control-token", daemon_url="http://127.0.0.1:8000/mcp", port=8000))
+    calls = []
+    def open_request(request, timeout):
+        calls.append((request.get_method(), timeout))
+        return io.StringIO('{"ok":true}')
+    monkeypatch.setattr(phone_cli, "urlopen", open_request)
+    assert phone_cli.control("/v1/state") == {"ok": True}
+    assert diagnostics.main(["phone", "approve", "--request-id", "request-one"]) == 0
+    assert calls == [("GET", 100), ("POST", 100)]
+    calls.clear()
+    def timeout_once(request, timeout):
+        calls.append((request.get_method(), timeout))
+        raise TimeoutError("SECRET")
+    monkeypatch.setattr(phone_cli, "urlopen", timeout_once)
+    assert diagnostics.main(["phone", "approve", "--request-id", "request-two"]) == 1
+    assert calls == [("POST", 100)]
+    assert "SECRET" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("exception", "expected"), [
+    (HTTPError("http://127.0.0.1/SECRET", 401, "SECRET", {}, io.BytesIO(b"SECRET")), 1),
+    (HTTPError("http://127.0.0.1/SECRET", 403, "SECRET", {}, io.BytesIO(b"SECRET")), 1),
+    (HTTPError("http://127.0.0.1/SECRET", 500, "SECRET", {}, io.BytesIO(b"SECRET")), 1),
+    (URLError("SECRET"), 1), (TimeoutError("SECRET"), 1),
+    (json.JSONDecodeError("SECRET", "SECRET", 0), 1),
+    (PermissionError("SECRET"), 1), (FileNotFoundError("SECRET"), 1),
+    (phone_cli.ControlResponseError("SECRET"), 1),
+    (KeyError("SECRET"), 1), (ValueError("SECRET"), 2),
+])
+def test_expected_failures_have_safe_errors_and_no_success_json(monkeypatch, capsys, exception, expected):
+    def fail(*args, **kwargs):
+        raise exception
+    monkeypatch.setattr(phone_cli, "control", fail)
+    assert diagnostics.main(["phone", "status"]) == expected
+    output = capsys.readouterr()
+    assert not output.out
+    assert "SECRET" not in output.err and "Traceback" not in output.err
+    assert "hfp-mcp:" in output.err
+
+
+def test_public_export_refuses_overwrite_without_traceback(monkeypatch, tmp_path, capsys):
+    output = tmp_path / "call.json"
+    output.write_text("preserve")
+    monkeypatch.setattr(phone_cli, "control", lambda *a, **kw: {"ok": True, "events": [], "has_more": False})
+    assert diagnostics.main(["transcript", "show", "--output", str(output)]) == 1
+    assert output.read_text() == "preserve"
+    assert "output already exists" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("timeout", ["nan", "inf", "0", "301"])
+def test_wait_live_rejects_unbounded_or_invalid_timeout(timeout):
+    with pytest.raises(SystemExit) as rejected:
+        diagnostics.main(["wait-live", "--timeout", timeout])
+    assert rejected.value.code == 2
+
+
+def test_wait_live_probes_use_only_the_remaining_deadline(monkeypatch, capsys):
+    clock = SimpleNamespace(now=0.0)
+    observed = []
+    monkeypatch.setattr(RuntimeConfig, "load", lambda: RuntimeConfig())
+    monkeypatch.setattr(diagnostics.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(diagnostics.time, "sleep", lambda *_: pytest.fail("deadline already elapsed"))
+    def service(*args, timeout):
+        observed.append(("service", timeout))
+        clock.now += 0.75
+        return True, "SECRET"
+    def health(config, *, timeout):
+        observed.append(("health", timeout))
+        clock.now += 0.25
+        return False, "SECRET"
+    monkeypatch.setattr(diagnostics, "_command_ok", service)
+    monkeypatch.setattr(diagnostics, "_fetch_daemon_health", health)
+    assert diagnostics.main(["wait-live", "--timeout", "1"]) == 1
+    assert observed == [("service", 1.0), ("health", 0.25)]
+    assert "SECRET" not in capsys.readouterr().err
+
+
+@pytest.fixture
+def status_installation(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    environment = repo / ".venv-selected"
+    (environment / "bin").mkdir(parents=True)
+    (environment / "bin/python").symlink_to(sys.executable)
+    record = {"format": 1, "base_python": sys.executable, "python_version": "3.13.5", "extras": ["daemon"],
+              "wheel_sha256": "a" * 64, "hermes_home": None, "hermes_launcher": None}
+    (environment / "hfp-install.json").write_text(json.dumps(record))
+    (repo / ".venv").symlink_to(environment.name)
+    mode = {"format": 1, "mode": "enabled", "admissions_closed": False}
+    monkeypatch.setattr(status, "_read_mode", lambda: mode)
+    monkeypatch.setattr(status, "_inspect_audio", lambda: {"state": "owned", "ownership_record": True})
+    monkeypatch.setattr(status, "_service_status", lambda remaining: {"state": "active", "enabled": True})
+    observations = {"configuration": {"state": "valid", "phone_configured": False,
+                    "caller_routes": 0, "gemini_credentials_configured": False, "provider_access": "unverified"},
+                    "package": {"version": "test-version"}, "daemon": {"state": "live"},
+                    "phone": {"state": "disconnected", "call": "idle"},
+                    "work": {"state": "observed", "active_tasks": 0, "scheduled_requests": 0}}
+    monkeypatch.setattr(status, "_runtime_observations", lambda *a, **kw: (observations, False))
+    return repo, environment, mode, observations
+
+
+def test_unconfigured_status_is_observed_and_has_concrete_next_actions(status_installation, capsys):
+    repo, _, _, _ = status_installation
+    report, code = status.collect_status(repo)
+    assert code == 0
+    assert report["installation"] == {"state": "installed", "python": "3.13.5", "version": "test-version"}
+    assert report["phone"] == {"state": "disconnected", "call": "idle"}
+    assert any("hfp-mcp enroll" in action for action in report["next_actions"])
+    assert any("Gemini key" in action for action in report["next_actions"])
+    assert status.main(["--json"], repo=repo) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    status.render_status(report)
+    assert "Provider access: unverified" in capsys.readouterr().out
+
+
+def test_disabled_status_does_not_query_daemon_and_is_not_failure(status_installation, monkeypatch):
+    repo, _, mode, observations = status_installation
+    mode.update(mode="disabled", admissions_closed=True)
+    monkeypatch.setattr(status, "_inspect_audio", lambda: {"state": "released", "ownership_record": True})
+    monkeypatch.setattr(status, "_service_status", lambda remaining: {"state": "inactive", "enabled": False})
+    def observe(python, remaining, *, query_daemon):
+        assert query_daemon is False
+        return {"configuration": observations["configuration"], "package": observations["package"]}, False
+    monkeypatch.setattr(status, "_runtime_observations", observe)
+    report, code = status.collect_status(repo)
+    assert code == 0 and report["daemon"]["state"] == "stopped"
+    assert any("hfp-mcp enable" in action for action in report["next_actions"])
+
+
+def test_disabled_mode_with_live_service_and_owned_audio_is_not_reported_as_complete(status_installation):
+    repo, _, mode, _ = status_installation
+    mode.update(mode="disabled", admissions_closed=True)
+    report, code = status.collect_status(repo)
+    assert code == 1
+    assert {"service_running_while_disabled", "audio_not_released"} <= set(report["problems"])
+
+
+def test_unfinished_management_operation_is_reported(status_installation):
+    repo, _, mode, _ = status_installation
+    mode["operation"] = {"action": "enable", "phase": "failed"}
+    report, code = status.collect_status(repo)
+    assert code == 1 and "management_operation_incomplete" in report["problems"]
+
+
+def test_missing_installation_is_known_without_any_runtime_probe(status_installation, monkeypatch):
+    repo, _, _, _ = status_installation
+    (repo / ".venv").unlink()
+    monkeypatch.setattr(status, "_read_mode", lambda: None)
+    monkeypatch.setattr(status, "_inspect_audio", lambda: {"state": "released"})
+    monkeypatch.setattr(status, "_service_status", lambda remaining: {"state": "not-installed", "enabled": False})
+    monkeypatch.setattr(status, "_runtime_observations", lambda *a, **kw: pytest.fail("missing interpreter invoked"))
+    report, code = status.collect_status(repo)
+    assert code == 0
+    assert report["installation"]["state"] == report["mode"]["state"] == "not-installed"
+
+
+def test_broken_environment_and_corrupt_management_state_remain_unknown(status_installation, monkeypatch):
+    repo, environment, _, _ = status_installation
+    (environment / "bin/python").unlink()
+    def invalid_mode():
+        raise ValueError("SECRET")
+    monkeypatch.setattr(status, "_read_mode", invalid_mode)
+    report, code = status.collect_status(repo)
+    assert code == 1
+    assert report["mode"]["state"] == "unknown" and report["installation"]["state"] == "broken"
+    assert "SECRET" not in json.dumps(report)
+
+
+def test_slow_work_lookup_does_not_erase_other_observations(status_installation, monkeypatch):
+    repo, _, _, observations = status_installation
+    partial = {key: value for key, value in observations.items() if key != "work"}
+    monkeypatch.setattr(status, "_runtime_observations", lambda *a, **kw: (partial, True))
+    report, code = status.collect_status(repo)
+    assert code == 1 and report["deadline_reached"] is True
+    assert report["phone"]["state"] == "disconnected" and report["daemon"]["state"] == "live"
+    assert report["work"]["state"] == "unknown"
+
+
+def test_runtime_deadline_retains_flushed_observations_and_discards_private_stderr(monkeypatch):
+    import time
+    probe = """import json,sys,time
+print(json.dumps({'component':'configuration','data':{'state':'valid'}}), flush=True)
+print(json.dumps({'component':'daemon','data':{'state':'live'}}), flush=True)
+print('SECRET',file=sys.stderr,flush=True)
+time.sleep(10)
+"""
+    monkeypatch.setattr(status, "RUNTIME_PROBE", probe)
+    before = time.monotonic()
+    observations, expired = status._runtime_observations(sys.executable, 0.25)
+    assert time.monotonic() - before < 1
+    assert expired and observations == {"configuration": {"state": "valid"}, "daemon": {"state": "live"}}
+    assert "SECRET" not in json.dumps(observations)
+
+
+def test_status_retains_phone_observation_when_last_response_keeps_streaming(status_installation, monkeypatch, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import time
+    repo, _, _, _ = status_installation
+    paths = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if self.path == "/v1/phone":
+                # A socket-only timeout would reset on every received byte.
+                try:
+                    for _ in range(200):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.025)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            value = ({"ok": True, "health": {"bluez": "profile_ready"}} if self.path == "/healthz"
+                     else {"connection": {"state": "disconnected"}, "call": {"state": "idle"}})
+            self.wfile.write(json.dumps(value).encode())
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.02), daemon=True)
+    thread.start()
+    config = tmp_path / "phone.yaml"
+    config.write_text("phone: {version: 1}\n")
+    env = tmp_path / "daemon.env"
+    env.write_text("")
+    env.chmod(0o600)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HFP_MCP_CONFIG", str(config))
+    monkeypatch.setenv("HFP_MCP_ENV_FILE", str(env))
+    monkeypatch.setenv("HFP_MCP_DAEMON_URL", f"http://127.0.0.1:{server.server_port}/mcp")
+    monkeypatch.setenv("HFP_MCP_BEARER_TOKEN", "synthetic-control-token-" + "x" * 40)
+    monkeypatch.setattr(status.runtime, "read_installation", lambda path: (
+        Path(sys.prefix), {"python_version": "test"}))
+    # Restore the actual subprocess collector, rather than the fixture's fake.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_bounded_status_probe", ROOT / "setup/status.py")
+    actual = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(actual)
+    monkeypatch.setattr(status, "_runtime_observations", actual._runtime_observations)
+    try:
+        before = time.monotonic()
+        report, code = status.collect_status(repo, budget=2)
+        assert time.monotonic() - before < 3
+        assert code == 1 and report.get("deadline_reached")
+        assert report["configuration"]["state"] == "valid"
+        assert report["daemon"]["state"] == "live" and report["phone"]["state"] == "disconnected"
+        assert report["work"]["state"] == "unknown"
+        assert paths == ["/healthz", "/v1/state", "/v1/phone"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1)

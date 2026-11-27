@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.1rc3 — unified command and lifecycle management
+
+- Install a standalone `hfp-mcp` launcher that works outside the checkout and
+  retains management/recovery when the daemon environment is broken or reset.
+- Add status, enable/disable, guarded restart, combined install/update, reset and
+  uninstall controls. Preserve existing runtime commands and JSON consumers;
+  expose complete command help and bounded, safe operational errors.
+- Track HFP host ownership, restore normal Bluetooth audio on disable/reset,
+  and remove only owned overrides on uninstall. Keep saved data by default;
+  `--purge` is explicit.
+- Pause owned phone work while disabled, resume only unchanged future authorized
+  jobs, and retire uninstalled work so retained history cannot recreate actions.
+- Pull the current tracked Git branch before updates with fast-forward-only
+  synchronization, fresh-code re-execution and dependency checks after PM
+  publication. `--no-pull` retains local/offline repair workflows.
+
 ## 0.1.1rc2 — reliability and clean installation
 
 - Reject invalid HFP configuration with field-specific, secret-safe errors,

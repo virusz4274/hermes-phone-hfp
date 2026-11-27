@@ -42,6 +42,9 @@ USER_RUN=(runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" PATH="$USER_HOME/.
 if [ "$(id -u)" -ne 0 ]; then
     USER_RUN=(env HOME="$USER_HOME" PATH="$USER_HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$SERVICE_UID" PYTHONDONTWRITEBYTECODE=1)
 fi
+if [ -n "${HFP_MCP_MANAGEMENT_FILE:-}" ]; then
+    USER_RUN+=("HFP_MCP_MANAGEMENT_FILE=$HFP_MCP_MANAGEMENT_FILE")
+fi
 HOST_ARGS=(--repo "$REPO_DIR" --user "$SERVICE_USER" --python "$DAEMON_PYTHON")
 
 echo "==> Checking host prerequisites before changes"
@@ -60,6 +63,9 @@ if [ -S "/run/user/$SERVICE_UID/bus" ] && \
     echo "ERROR: stop the existing phone daemon before a fresh installation; use setup/update.py for routine updates" >&2
     exit 1
 fi
+"${USER_RUN[@]}" python3 -B -c \
+    'from pathlib import Path; import sys; sys.path.insert(0, sys.argv[1]); from setup.management import validate_launcher; validate_launcher(Path(sys.argv[1]))' \
+    "$REPO_DIR"
 if $CHECK_ONLY; then
     exit 0
 fi
@@ -95,31 +101,10 @@ getent group bluetooth >/dev/null || groupadd --system bluetooth
 usermod -aG bluetooth "$SERVICE_USER"
 
 echo "==> Installing narrow D-Bus policy and BlueZ configuration"
-sed "s/__SERVICE_USER__/$SERVICE_USER/g" "$SCRIPT_DIR/bluetooth-policy.conf" \
-    > /etc/dbus-1/system.d/hfp-mcp.conf
-chmod 644 /etc/dbus-1/system.d/hfp-mcp.conf
-python3 "$SCRIPT_DIR/update_bluez_main_conf.py" /etc/bluetooth/main.conf
-systemctl reload dbus.service || true
+python3 "$SCRIPT_DIR/host_lifecycle.py" --repo "$REPO_DIR" --uid "$SERVICE_UID" --action install
+"${USER_RUN[@]}" python3 "$SCRIPT_DIR/lifecycle.py" --prepare-user-audio
 systemctl enable bluetooth.service
 systemctl restart bluetooth.service
-
-echo "==> Preventing WirePlumber from competing for the HFP HF profile"
-WP_PACKAGE_VERSION="$(dpkg-query -W -f='${Version}' wireplumber 2>/dev/null || true)"
-if [ -n "$WP_PACKAGE_VERSION" ] && dpkg --compare-versions "$WP_PACKAGE_VERSION" lt 0.5; then
-    install -d -m 755 /etc/wireplumber/bluetooth.lua.d
-    install -m 644 "$SCRIPT_DIR/90-hfp-mcp.lua" \
-        /etc/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua
-    rm -f /etc/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf
-    rm -f "$USER_CONFIG_DIR/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf"
-    echo "    → Installed WirePlumber 0.4 Lua policy"
-else
-    install -d -m 755 /etc/wireplumber/wireplumber.conf.d
-    install -m 644 "$SCRIPT_DIR/90-hfp-mcp.conf" \
-        /etc/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf
-    rm -f /etc/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua
-    rm -f "$USER_CONFIG_DIR/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua"
-    echo "    → Installed WirePlumber 0.5 policy"
-fi
 
 echo "==> Preparing daemon environment as $SERVICE_USER"
 PREPARE_ARGS=(prepare --repo "$REPO_DIR" --python "$DAEMON_PYTHON")
@@ -132,6 +117,7 @@ if [ -n "$PLUGIN_HOME" ]; then
 fi
 CANDIDATE="$("${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" "${PREPARE_ARGS[@]}")"
 "${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" activate --repo "$REPO_DIR" --environment "$CANDIDATE"
+"${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" prepare --repo "$REPO_DIR" --fresh
 
 echo "==> Installing private service configuration"
 install -d -m 700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" \
@@ -156,6 +142,10 @@ chown "$SERVICE_USER:$SERVICE_GROUP" "$USER_ENV_FILE"
 chmod 600 "$USER_ENV_FILE"
 chown "$SERVICE_USER:$SERVICE_GROUP" "$USER_STATE_DIR/control.token"
 chmod 600 "$USER_STATE_DIR/control.token"
+
+# The launcher, daemon and local Hermes profiles must consult one admission gate,
+# including installations invoked with a non-default XDG state directory.
+"${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" sync --repo "$REPO_DIR"
 
 # Safely adopt an existing phone only when there is exactly one paired HFP AG.
 CONFIGURED_PHONE="$(runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" \
@@ -210,6 +200,7 @@ if [ -n "$PLUGIN_HOME" ]; then
         "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" "$HERMES_LAUNCHER" gateway stop
     fi
     SERVICE_CUTOVER=true
+    "${USER_RUN[@]}" python3 "$SCRIPT_DIR/lifecycle.py" --restore-retained-env "$PLUGIN_HOME"
     "${USER_RUN[@]}" python3 "$SCRIPT_DIR/install_hermes.py" --home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER"
     # A clean Hermes home has no portable HFP dependencies until PM publishes
     # the plugin. Check compatibility only after its managed graph is ready.
@@ -233,6 +224,8 @@ if ! runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" XDG_RUNTIME_DIR="/run/u
         -n 40 --no-pager >&2 || true
     exit 1
 fi
+"${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" finish --repo "$REPO_DIR"
+"${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" publish --repo "$REPO_DIR"
 
 # Installation never leaves the adapter open for pairing.
 bluetoothctl discoverable off >/dev/null 2>&1 || true
@@ -248,19 +241,20 @@ cat <<EOF
 Software installation complete. Finish enrollment, credentials and routing below.
 
 1. If no phone was adopted, enroll one for three minutes:
-   $REPO_DIR/.venv/bin/hfp-mcp enroll --timeout 180
+   $USER_HOME/.local/bin/hfp-mcp enroll --timeout 180
 2. Optionally pin HFP_ADAPTER_ADDRESS in $USER_ENV_FILE.
 3. Verify:
-   $REPO_DIR/.venv/bin/hfp-mcp doctor
+   $USER_HOME/.local/bin/hfp-mcp doctor
 4. Optional Hermes integration if it was not selected with --hermes-home:
    $REPO_DIR/.venv/bin/python $REPO_DIR/setup/install_hermes.py --home <existing-hermes-home> --hermes <hermes-launcher>
    See $REPO_DIR/docs/install.md for the complete first-time setup.
 5. Local MCP endpoint: http://127.0.0.1:8000/mcp
    The bearer token is synchronized between the mode-0600 environment and
    private control.token file.
-6. Routine updates (no sudo, apt, Git pull, or Bluetooth restart):
-   python3 $REPO_DIR/setup/update.py
-   Inspect prerequisites with: python3 $REPO_DIR/setup/update.py --check
+6. Routine updates pull the currently tracked Git branch, without apt or Bluetooth restart:
+   hfp-mcp update
+   Inspect prerequisites with: hfp-mcp update --check
+   For offline/current-checkout repair: hfp-mcp update --no-pull
 
 LAN clients must use an SSH tunnel or authenticated TLS reverse proxy. The
 daemon deliberately refuses an unauthenticated/plaintext non-loopback bind.

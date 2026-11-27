@@ -19,6 +19,8 @@ from aiohttp import web
 from .caller_context import CallerStore, NoteConflict
 from .contracts import CALLER_BINDING_TTL_SECONDS, normalize_phone_number, validate_call_purpose
 from .routing import RoutingConfig
+from .management_gate import ManagementDisabled, admission, require_enabled
+from .lifecycle_guard import managed_action
 from .hermes_compat import current_run_id
 
 # Integrations opt in by registering an execution wrapper that receives a trusted
@@ -138,6 +140,7 @@ class PhoneBridge:
         return bool(managed_root(self.store, session_id))
 
     def execution_binding(self, session_id):
+        require_enabled()
         if not self.is_managed(session_id):
             return {**self.store.binding(session_id), "binding_id": session_id}
         from .hermes_sessions import managed_root
@@ -373,9 +376,10 @@ class PhoneBridge:
                 }
             )
 
-        async def bind(request):
+        async def _bind(request):
             authenticate(request)
             try:
+                require_enabled()
                 body = await request.json()
                 outbound = body.get("outbound", False)
                 if not isinstance(outbound, bool):
@@ -504,6 +508,14 @@ class PhoneBridge:
             except (KeyError, TypeError, ValueError) as exc:
                 raise web.HTTPBadRequest(text=str(exc)) from exc
 
+        async def bind(request):
+            authenticate(request)
+            try:
+                with admission():
+                    return await _bind(request)
+            except ManagementDisabled as exc:
+                raise web.HTTPForbidden(text='Phone integration is disabled or being managed') from exc
+
         async def revoke(request):
             authenticate(request)
             self.store.revoke(request.match_info["session_id"])
@@ -615,7 +627,7 @@ class PhoneBridge:
         app.router.add_post(prefix + "/v1/hfp/tasks/control", task_request)
 
         @web.middleware
-        async def bind_native_run(request, handler):
+        async def _bind_native_run(request, handler):
             # Run creation remains entirely native. Admission writes the mapping
             # synchronously before yielding: Hermes schedules _execute_run at the
             # end of its handler, so its task cannot reach a tool before this
@@ -681,6 +693,20 @@ class PhoneBridge:
                             raise web.HTTPForbidden(text=str(exc)) from exc
                     return response
             return await handler(request)
+
+        @web.middleware
+        async def bind_native_run(request, handler):
+            if request.path == prefix + '/v1/runs' and request.method == 'POST':
+                body = await request.json()
+                root = str(body.get('session_id') or '') if isinstance(body, dict) else ''
+                if root.startswith('hfp-') or self.store.managed(root):
+                    authenticate(request)
+                    try:
+                        with admission():
+                            return await _bind_native_run(request, handler)
+                    except ManagementDisabled as exc:
+                        raise web.HTTPForbidden(text='Phone integration is disabled or being managed') from exc
+            return await _bind_native_run(request, handler)
 
         app.middlewares.append(bind_native_run)
         app.router.add_post(prefix + "/v1/hfp/sessions", session_control)
@@ -997,6 +1023,7 @@ def register(ctx):
         except Exception as exc:
             return schedule_result({'ok': False, 'error': str(exc), 'status': 'unverified'}, kwargs)
 
+    @managed_action
     def schedule_reminder(args, **kwargs):
         from .reminders import due_time, create_reminder
         from .hermes_compat import gateway_destination
@@ -1005,6 +1032,7 @@ def register(ctx):
         phone_session = sid.startswith('hfp-') or bridge.is_managed(sid)
         delivery = args.get('delivery', bridge.config.reminder_delivery if phone_session else 'gateway')
         try:
+            require_enabled()
             if args.get('request_id'):
                 from .contracts import validate_request_id
                 operation = 'reminder-' + validate_request_id(args['request_id'])

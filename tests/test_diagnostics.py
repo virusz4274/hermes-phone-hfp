@@ -86,12 +86,12 @@ def test_wait_live_requires_service_and_http_health(monkeypatch):
     monkeypatch.setattr(
         diagnostics,
         "_command_ok",
-        lambda *command: (True, "active"),
+        lambda *command, **kwargs: (True, "active"),
     )
     monkeypatch.setattr(
         diagnostics,
         "_fetch_daemon_health",
-        lambda _config: (True, "http://127.0.0.1:8000/healthz: bluez=profile_ready"),
+        lambda _config, **kwargs: (True, "http://127.0.0.1:8000/healthz: bluez=profile_ready"),
     )
 
     assert diagnostics.wait_live_main(["--timeout", "1"]) == 0

@@ -69,6 +69,11 @@ def preflight(repo: Path, user: str, python="/usr/bin/python3") -> list[Path]:
         "setup/update_bluez_main_conf.py",
         "setup/runtime.py",
         "setup/update.py",
+        "setup/cli.py",
+        "setup/management.py",
+        "setup/lifecycle.py",
+        "setup/host_lifecycle.py",
+        "setup/native_lifecycle.py",
         "setup/install_hermes.py",
         "scripts/check_hermes.py",
     )

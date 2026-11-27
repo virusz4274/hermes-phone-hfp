@@ -34,46 +34,6 @@ evidence_fields:
 completed_record: docs/implementation-completed.yaml
 reconciled_on: '2026-11-27'
 items:
-  - id: "QOL-02"
-    title: "CLI failure handling and output modes"
-    kind: "implementation"
-    priority: 1
-    depends_on:
-      - "QOL-01"
-    status: "pending"
-    spec_ref: "docs/implementation-spec.md#qol-02"
-    source_refs: []
-    entry_points:
-      - "src/hfp_mcp/phone_cli.py"
-      - "src/hfp_mcp/diagnostics.py"
-    requirements:
-      - "Preserve existing successful JSON while supporting explicit human status output."
-      - "Bound status reads and distinguish usage failures from operational failures."
-    acceptance:
-    - id: QOL-02-A1
-      scenario: Simulate missing/unreadable credentials, refused connections, 401/403, malformed responses,
-        and timeout.
-      expected: Concise safe error, no traceback or response-body secret; operational failures exit 1 and
-        validation errors exit 2.
-      verification: automated
-      status: pending
-      evidence: []
-    - id: QOL-02-A2
-      scenario: Issue ordinary status reads against a stalled fake server.
-      expected: Each HTTP request uses the five-second read budget; mutations retain suitable limits and are
-        not retried on uncertain outcomes.
-      verification: automated
-      status: pending
-      evidence: []
-    - id: QOL-02-A3
-      scenario: Run existing JSON consumers and new --human status output.
-      expected: Existing keys remain compatible, JSON remains parseable, and human mode identifies the next
-        useful action.
-      verification: automated
-      status: pending
-      evidence: []
-    implementation_refs: []
-    blocker: null
   - id: "OPS-01"
     title: Unified owner readiness view
     kind: "implementation"

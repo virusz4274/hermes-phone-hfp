@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -118,15 +119,36 @@ def read_installation(repo):
     return target, record
 
 
+def validate_update_lock(repo, descriptor):
+    path = Path(repo) / ".hfp-update.lock"
+    if path.is_symlink():
+        raise ValueError("Refusing a symlinked installation lock")
+    info, expected = os.fstat(descriptor), path.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or (info.st_dev, info.st_ino) != (expected.st_dev, expected.st_ino)):
+        raise ValueError("Invalid inherited installation lock")
+    os.set_inheritable(descriptor, False)
+
+
 @contextmanager
-def update_lock(repo):
-    with (repo / ".hfp-update.lock").open("a") as handle:
+def update_lock(repo, *, inherited_fd=None):
+    path = Path(repo) / ".hfp-update.lock"
+    if inherited_fd is None:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    else:
+        descriptor = inherited_fd
+    try:
+        validate_update_lock(repo, descriptor)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with os.fdopen(descriptor, "a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("Another installation or update is running") from exc
         try:
-            yield
+            yield handle
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
@@ -169,6 +191,8 @@ def build_environment(repo, info, extras, home=None, launcher=None):
             "git_commit": revision, "git_dirty": dirty,
             "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
         }
+        from setup.management import state_path
+        record["management_file"] = str(state_path())
         path = candidate / RECORD
         path.write_text(json.dumps(record, indent=2) + "\n")
         path.chmod(0o600)
@@ -312,8 +336,8 @@ try:
                   'tasks_unavailable': unavailable}
     else:
         base = (config.daemon_url or f'http://127.0.0.1:{config.port}').removesuffix('/mcp').rstrip('/')
-        if mode == 'daemon':
-            path = '/readyz' if config.device_address else '/healthz'
+        if mode in {'daemon', 'daemon-live'}:
+            path = '/readyz' if mode == 'daemon' and config.device_address else '/healthz'
             with urlopen(Request(base + path), timeout=5) as response:
                 result = json.load(response)
             if not result.get('ok'): raise ValueError('daemon not ready')

@@ -4,6 +4,8 @@ import os
 import time
 from .hermes_api import HermesAPI
 from .routing import RoutingConfig
+from .management_gate import ManagementDisabled, admission, require_enabled
+from .lifecycle_guard import managed_action
 
 
 def main(callback_id, endpoint_name):
@@ -12,31 +14,49 @@ def main(callback_id, endpoint_name):
 
 def run_script(operation, callback_id, endpoint_name):
     try:
-        asyncio.run(operation)
-    except Exception as exc:
-        # Native cron delivers stdout verbatim. Retain diagnostics privately and
-        # publish an accurate short message rather than an exception traceback.
-        message_enabled = True
         try:
-            from hermes_constants import get_hermes_home
-            from pathlib import Path
-            from .phone_workflows import WorkflowStore
-            config = RoutingConfig.load()
-            store = WorkflowStore(Path(get_hermes_home()) / 'hfp-phone/workflows.sqlite3', config.endpoints[endpoint_name].profile)
-            try:
-                with store.lock, store.db:
-                    row = store.get(callback_id)
-                    row['last_script_error'] = {'type': type(exc).__name__, 'detail': str(exc), 'at': time.time()}
-                    store.save(row)
-                    message_enabled = (row.get('delivery_plan') or {}).get('mode') != 'call'
-            finally:
-                store.close()
-        except Exception:
-            pass
-        if message_enabled:
-            print("I couldn't confirm the callback's status. Please check it before requesting another call.")
+            require_enabled()
+            _require_request_enabled(callback_id)
+        except ManagementDisabled:
+            operation.close()  # the coroutine has not started; avoid a leaked-coroutine warning
+            return
+        asyncio.run(operation)
+    except ManagementDisabled:
+        return  # Lifecycle suppression must never become a delivered error message.
+    except Exception as exc:
+        _report_script_error(exc, callback_id, endpoint_name)
 
 
+@managed_action(quiet=True)
+def _report_script_error(exc, callback_id, endpoint_name):
+    # A failed request releases its admission fence before this fallback runs.
+    # Check again so a concurrent disable cannot turn suppression into delivery.
+    _require_request_enabled(callback_id)
+    message_enabled = True
+    try:
+        from hermes_constants import get_hermes_home
+        from pathlib import Path
+        from .phone_workflows import WorkflowStore
+        config = RoutingConfig.load()
+        store = WorkflowStore(Path(get_hermes_home()) / 'hfp-phone/workflows.sqlite3', config.endpoints[endpoint_name].profile)
+        try:
+            with store.lock, store.db:
+                row = store.get(callback_id)
+                require_enabled(row)
+                row['last_script_error'] = {'type': type(exc).__name__, 'detail': str(exc), 'at': time.time()}
+                store.save(row)
+                message_enabled = (row.get('delivery_plan') or {}).get('mode') != 'call'
+        finally:
+            store.close()
+    except ManagementDisabled:
+        return
+    except Exception:
+        pass
+    if message_enabled:
+        print("I couldn't confirm the callback's status. Please check it before requesting another call.")
+
+
+@managed_action
 async def execute(callback_id, endpoint_name):
     execution_id = os.environ.get('_HERMES_CRON_EXTERNAL_WORKER')
     if not execution_id:
@@ -79,6 +99,7 @@ def notification_main(callback_id, endpoint_name):
     run_script(notify(callback_id, endpoint_name), callback_id, endpoint_name)
 
 
+@managed_action
 async def notify(callback_id, endpoint_name):
     execution_id = os.environ.get('_HERMES_CRON_EXTERNAL_WORKER')
     if not execution_id:
@@ -97,6 +118,7 @@ async def notify(callback_id, endpoint_name):
         await api.close()
 
 
+@managed_action
 async def report_only(callback_id, endpoint_name, attempt_id):
     execution_id = os.environ.get('_HERMES_CRON_EXTERNAL_WORKER')
     if not execution_id:
@@ -109,3 +131,35 @@ async def report_only(callback_id, endpoint_name, attempt_id):
             print(result['report'])
     finally:
         await api.close()
+
+
+def message_main(message):
+    """A native no-agent message obeys the same durable management gate."""
+    try:
+        with admission():
+            if not os.environ.get('_HERMES_CRON_EXTERNAL_WORKER'):
+                raise PermissionError('reminder requires a native Hermes execution')
+            print(message)
+    except ManagementDisabled:
+        return
+
+
+def _require_request_enabled(callback_id):
+    """Observe retained retirement without creating/migrating an HFP store."""
+    from pathlib import Path
+    import json
+    import sqlite3
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        return  # Source-only tests and older standalone wrappers.
+    path = Path(get_hermes_home()) / 'hfp-phone/workflows.sqlite3'
+    if not path.is_file():
+        return
+    try:
+        with sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True) as db:
+            saved = db.execute('SELECT data FROM phone_workflows WHERE id=?', (callback_id,)).fetchone()
+        if saved:
+            require_enabled(json.loads(saved[0]))
+    except (OSError, sqlite3.Error, ValueError):
+        raise ManagementDisabled('Saved phone lifecycle authority is unavailable') from None

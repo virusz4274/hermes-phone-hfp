@@ -17,6 +17,8 @@ from contextlib import suppress
 import httpx
 
 from .hermes_api import HermesAPI
+from .management_gate import ManagementDisabled, admission, require_enabled
+from .lifecycle_guard import managed_action
 
 TERMINAL = {"completed", "failed", "cancelled", "interrupted", "uncertain"}
 
@@ -131,6 +133,7 @@ class TaskRegistry:
             result = self.store.db.execute("SELECT data FROM phone_tasks WHERE json_extract(data, '$.run_id')=?", (run_id,)).fetchone()
         if result:
             row = json.loads(result[0])
+            require_enabled(row)
             if row['status'] in TERMINAL or row['status'] == 'stopping':
                 raise PermissionError('phone task no longer has authority')
             if row['continue_after_call']:
@@ -203,6 +206,7 @@ class GatewayTasks:
         # Continuing authorized work and sending an external result are separate.
         # A call-only reminder may finish saving after hangup without a messaging gateway.
 
+    @managed_action
     async def submit(self, body):
         async with self.admission_lock:
             binding_id, conversation = body['binding_id'], body['conversation_id']
@@ -284,14 +288,25 @@ class GatewayTasks:
             return self.registry.public(row)
 
     async def launch(self, row, text, caller_id):
+        try:
+            require_enabled(row)
+        except ManagementDisabled:
+            current = self.registry.get(row['task_id'])
+            if current and not current.get('run_id') and current['status'] not in TERMINAL:
+                self.registry.update(row['task_id'], status='cancelled', continue_after_call=False, delivery='cancelled',
+                    message='Phone integration was disabled before native admission.')
+                self.store.revoke(row['binding_id'])
+                self.capacity.release(row['task_id'])
+            return
         attempt = row.get('run_attempt', 0)
         request_key = 'hfp-task-' + row['task_id'] + (f'-{attempt}' if attempt else '')
         headers = {'Idempotency-Key': request_key,
                    'X-Hermes-Session-Key': 'hfp:' + self.bridge.profile + ':' + caller_id,
                    'X-HFP-Binding': row['binding_id'], 'X-HFP-Task': row['task_id']}
         try:
-            response = await self.api.request('POST', 'v1/runs', bridge=True, headers=headers,
-                json={'session_id': row['session_id'], 'input': text})
+            with admission():
+                response = await self.api.request('POST', 'v1/runs', bridge=True, headers=headers,
+                    json={'session_id': row['session_id'], 'input': text})
             # Middleware persists the ID before the native worker can execute.
             current = self.registry.get(row['task_id'])
             if current['binding_id'] != row['binding_id']: return
@@ -310,6 +325,7 @@ class GatewayTasks:
 
     def admitted(self, task_id, run_id, binding_id, root):
         row = self.registry.get(task_id)
+        require_enabled(row)
         if not row or row['binding_id'] != binding_id or row['session_id'] != root:
             raise PermissionError('task admission mismatch')
         if row.get('run_id') and row['run_id'] != run_id: raise PermissionError('run cannot be replaced')
@@ -390,7 +406,9 @@ class GatewayTasks:
             self.store.run_binding(current['run_id'])
         return current
 
+    @managed_action
     async def steer(self, row, text, *, label=None):
+        require_enabled(row)
         label = _task_label(label) if label is not None else None
         async with self.run_lock(row['task_id']):
             row = self.registry.get(row['task_id'])
@@ -553,6 +571,11 @@ class GatewayTasks:
 
     async def watch(self):
         while True:
+            try:
+                require_enabled()
+            except ManagementDisabled:
+                await asyncio.sleep(1)
+                continue
             for row in self.registry.rows():
                 try:
                     if row['status'] not in TERMINAL:
@@ -574,9 +597,14 @@ class GatewayTasks:
                     pass  # A failed status/stop attempt retains the reservation for reconciliation.
             await asyncio.sleep(1)
 
+    @managed_action(quiet=True)
     async def deliver(self, row):
+        require_enabled(row)
         def send():
             current = self.registry.get(row['task_id'])
+            require_enabled(current)
+            if current and current.get('lifecycle_delivery_held'):
+                return {}
             managed = self.store.managed(row['session_id'])
             if not current or current['delivery'] != 'uncertain' or not managed or not managed['active']:
                 return {}

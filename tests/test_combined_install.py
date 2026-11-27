@@ -60,6 +60,8 @@ if mode == "python":
         dependencies = Path(os.environ["INSTALL_DEPENDENCIES"])
         dependencies.mkdir()
         (dependencies / "phonenumbers.py").write_text("RESET_CHECK_DEPENDENCY = True\\n")
+    elif name in {"management.py", "lifecycle.py"}:
+        record(["management", name, *args])
     elif name == "check_hermes.py":
         record(["native", "check"])
         dependencies = Path(os.environ["INSTALL_DEPENDENCIES"])

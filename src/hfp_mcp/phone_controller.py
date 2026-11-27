@@ -13,6 +13,8 @@ import httpx
 from .contracts import CALLER_BINDING_TTL_SECONDS
 from .hermes_api import HermesAPI
 from .routing import RoutingConfig
+from .management_gate import ManagementDisabled, require_enabled
+from .lifecycle_guard import managed_action
 
 log = logging.getLogger(__name__)
 
@@ -200,6 +202,10 @@ class PhoneController:
         return call.get("id"), call.get("state"), number
 
     def _can_reconnect(self, state):
+        try:
+            require_enabled()
+        except ManagementDisabled:
+            return False
         call = state.get("call", {})
         return (
             not self._closing
@@ -239,6 +245,12 @@ class PhoneController:
     async def watch(self):
         while True:
             try:
+                try:
+                    require_enabled()
+                except ManagementDisabled:
+                    self.status = {'enabled': False, 'state': 'disabled', 'reason': 'management_disabled'}
+                    await asyncio.sleep(0.2)
+                    continue
                 if self.suspended:
                     await asyncio.sleep(0.2)
                     continue
@@ -320,6 +332,7 @@ class PhoneController:
                 await self.finish()
                 await asyncio.sleep(1)
 
+    @managed_action(quiet=True)
     async def serve(self, call_id, number, route):
         started = time.monotonic()
         def stage(name):

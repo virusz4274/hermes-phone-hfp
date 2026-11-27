@@ -1,6 +1,5 @@
 """Administrative routing, caller context and exact-run approval commands."""
 
-import argparse
 import json
 import os
 import sys
@@ -12,9 +11,10 @@ from .caller_context import CallerStore
 from .contracts import normalize_phone_number
 from .routing import _NAME, RoutingConfig
 from .settings import RuntimeConfig
+from .cli_parser import ControlResponseError, build_parser
 
 
-def control(path, body=None):
+def control(path, body=None, *, timeout=100):
     config = RuntimeConfig.load()
     token = config.bearer_token or config.bearer_token_file.read_text().strip()
     base = config.daemon_url or f"http://127.0.0.1:{config.port}"
@@ -27,18 +27,49 @@ def control(path, body=None):
             "Content-Type": "application/json",
         },
     )
-    with urlopen(request, timeout=100) as response:
-        return json.load(response)
+    with urlopen(request, timeout=timeout) as response:
+        result = json.load(response)
+    if not isinstance(result, dict):
+        raise ControlResponseError("Phone control returned an invalid response")
+    return result
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="hfp-mcp " + argv[0])
-    if argv[0] == "route":
-        parser.add_argument("action", choices=["explain", "validate"])
-        parser.add_argument("number", nargs="?")
-        parser.add_argument("--config", type=Path)
-        parser.add_argument("--outgoing", action="store_true", help="Explain an owner-requested outgoing destination")
-        args = parser.parse_args(argv[1:])
+    parser = build_parser()
+    return execute(parser.parse_args(argv), parser=parser)
+
+
+def render_phone_status(result):
+    """Render existing status fields without echoing arbitrary remote error text."""
+    if not isinstance(result, dict):
+        raise ControlResponseError("invalid phone status response")
+    enabled = result.get("enabled")
+    print("Automatic routing:", "enabled" if enabled is True else "disabled" if enabled is False else "unknown")
+    state = result.get("state")
+    known_states = {"idle", "connecting", "starting", "routing", "ready", "active", "failed", "stopping", "disconnected"}
+    print("Phone assistant:", state if isinstance(state, str) and state in known_states else "unknown")
+    groups = result.get("native_phone_tasks")
+    if isinstance(groups, list) and all(isinstance(group, dict) for group in groups):
+        available = all(group.get("status") == "ok" and isinstance(group.get("tasks", []), list)
+                        for group in groups)
+        if available:
+            terminal = {"completed", "failed", "cancelled", "interrupted", "uncertain"}
+            active = sum(task.get("status") not in terminal for group in groups
+                         for task in group.get("tasks", []) if isinstance(task, dict))
+            print("Native phone tasks:", active, "active")
+        else:
+            print("Native phone tasks: unavailable")
+    callbacks = result.get("scheduled_callbacks")
+    if isinstance(callbacks, list):
+        print("Scheduled phone requests:", len(callbacks))
+    if enabled is False:
+        print("Next: run hfp-mcp route validate and configure the caller routes you want to admit.")
+    elif state == "failed":
+        print("Next: run hfp-mcp doctor to inspect the unavailable component.")
+
+
+def execute(args, *, parser):
+    if args.command == "route":
         try:
             config = RoutingConfig.load(args.config)
             result = (
@@ -52,12 +83,7 @@ def main(argv):
             print("hfp-mcp route: could not read configuration; check its path and permissions", file=sys.stderr)
             return 1
         print(json.dumps(result, indent=2))
-    elif argv[0] == "caller":
-        parser.add_argument("action", choices=["inspect", "forget"])
-        parser.add_argument("--profile", required=True)
-        parser.add_argument("--number", required=True)
-        parser.add_argument("--store", type=Path)
-        args = parser.parse_args(argv[1:])
+    elif args.command == "caller":
         if not _NAME.fullmatch(args.profile):
             parser.error("invalid profile name")
         home = Path(os.getenv("HERMES_HOME", "~/.hermes")).expanduser()
@@ -81,11 +107,7 @@ def main(argv):
                 )
         finally:
             store.close()
-    elif argv[0] == "transcript":
-        parser.add_argument("action", choices=["list", "show"])
-        parser.add_argument("--call-id")
-        parser.add_argument("--output", type=Path, help="Save private JSON; refuses to overwrite an existing file")
-        args = parser.parse_args(argv[1:])
+    elif args.command == "transcript":
         if args.action == "list":
             result = control("/v1/phone/transcripts/calls")
         else:
@@ -106,14 +128,13 @@ def main(argv):
             print(args.output.expanduser().resolve())
         else:
             print(output, end="")
-    else:
-        parser.add_argument("action", choices=["status", "approve", "deny"])
-        parser.add_argument("--request-id")
-        args = parser.parse_args(argv[1:])
+    elif args.command == "phone":
         if args.action != "status" and not args.request_id:
             parser.error("--request-id is required")
+        if args.action != "status" and args.human:
+            parser.error("--human is available only for phone status")
         result = (
-            control("/v1/phone")
+            control("/v1/phone", timeout=5)
             if args.action == "status"
             else control(
                 "/v1/phone/approval",
@@ -123,5 +144,12 @@ def main(argv):
                 },
             )
         )
-        print(json.dumps(result, indent=2))
+        if args.action == "status" and (not isinstance(result, dict) or type(result.get("enabled")) is not bool):
+            raise ControlResponseError("invalid phone status response")
+        if args.human:
+            render_phone_status(result)
+        else:
+            print(json.dumps(result, indent=2))
+    else:
+        parser.error("expected route, caller, phone or transcript")
     return 0

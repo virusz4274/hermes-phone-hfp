@@ -14,10 +14,12 @@ The authorized HFP reset and fresh software installation are also verified in th
 [installation report](docs/reliability-installation-2026-11-27.md). Phone, Gemini
 and caller-route configuration and live acceptance remain outstanding.
 
+QOL-02 CLI errors, output modes and bounded status reads are complete in the
+current source candidate; their automated evidence is in the completion archive.
+The shared owner readiness API remains pending under OPS-01.
+
 ## Remaining feature integration
 
-- [ ] [QOL-02](docs/implementation-spec.md#qol-02) — Add concise operational CLI
-  errors, human status output, stable exit codes and five-second status reads.
 - [ ] [OPS-01](docs/implementation-spec.md#ops-01) — Compose a unified owner
   readiness view with component states, timestamps, reasons and next actions.
 - [ ] [OPS-02](docs/implementation-spec.md#ops-02) — Expose the daemon/plugin

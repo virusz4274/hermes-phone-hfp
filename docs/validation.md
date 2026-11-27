@@ -52,6 +52,21 @@ native sessions through the real APIs, and verifies unrelated records and shared
 settings survive repeated cleanup. External connections are blocked. The reset
 unit tests separately cover host paths, service guards and destructive cleanup.
 
+The lifecycle checker exercises real native cron pause/resume fences and retained
+data retirement in disposable storage:
+
+```bash
+python3 scripts/check_lifecycle.py --hermes hermes
+```
+
+It verifies that enabling commits the admission state before releasing firing
+fences and that reinstall cannot revive retired work. It preserves fixture native
+chats, notes and unrelated jobs, blocks external connections, and places no calls
+or messages. CLI/host fixtures cover ownership refusals, audio restoration,
+preview behavior, private state paths and update failure recovery. The bounded
+management status is separate from the future shared owner readiness API
+(`OPS-01`); exact admitted-run identity remains deferred (`COMPAT-02`).
+
 ## Hardware and provider checks
 
 Automated checks do not certify Bluetooth adapters, phones, providers, or call

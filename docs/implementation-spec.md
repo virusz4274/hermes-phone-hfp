@@ -9,7 +9,7 @@ feature because a related extension or verification check is still open.
 
 Reconciled 2026-11-27. Native scheduling, scoped owner lookup, task lifetime
 controls and the current Hermes persistence migration already have implementation
-and scoped verification. QOL-01 and TASK-01/02/03 are now archived as completed
+and scoped verification. QOL-01/02 and TASK-01/02/03 are now archived as completed
 source work; their regression contract is retained below. The current operation guides describe their behavior:
 [phone workflows](hermes-call-workflows.md), [routing](phone-routing.md), and
 [compatibility](compatibility.md). Remaining scenario-specific checks below do
@@ -112,14 +112,16 @@ those distinctions instead of claiming a partial feature is fully finished.
   existing authentication. No raw audio retention or live provider probe is
   enabled merely to implement diagnostics.
 
-## Completed reliability and installation contract
+## Completed reliability, CLI and installation contract
 
-These items are complete in source with focused tests and a 1134-test full-suite
-pass on 2026-11-27. The [archive](implementation-completed.yaml) records exact
+QOL-01 and TASK-01/02/03 are complete in source with focused tests and a
+1134-test full-suite pass on 2026-11-27. The [archive](implementation-completed.yaml) records exact
 commands and working-tree scope. Source evidence alone does not complete
 installation, final integrated acceptance, provider checks or live calls.
 INSTALL-01 has separate observed software-rollout evidence below. Earlier passed
-checks remain regression obligations.
+checks remain regression obligations. QOL-02 has its own current source-candidate
+CLI regression evidence in the archive; it does not complete the shared owner
+readiness API under OPS-01.
 
 ### QOL-01
 
@@ -176,18 +178,24 @@ Phone/provider readiness and live calls were not verified. Identity-dependent
 execution remains unavailable under COMPAT-02. This scoped software acceptance
 does not complete VERIFY-01, DEPLOY-01 or any LIVE item.
 
-## Implementation requirements
-
 ### QOL-02
 
-**CLI usability.** Convert expected configuration, token-file, HTTP authorization,
-connection, malformed-response, and timeout errors to concise messages and
-nonzero exit status without tracebacks or secret-bearing response bodies. Keep
-default successful JSON output; add `--human` to phone status and `--json` to new
-diagnostic commands. Ordinary status HTTP reads use a five-second timeout per
-request. Existing potentially long mutations retain their operation-specific
-limits, and unknown mutation outcomes are never automatically retried. Usage and
-validation errors exit 2; operational failures exit 1; success exits 0.
+**CLI usability.** Expected configuration, token-file, HTTP authorization,
+connection, malformed-response, and timeout failures produce concise messages
+without tracebacks or secret-bearing response bodies. Existing successful JSON
+remains compatible; phone status supports explicit `--human` and diagnostic
+commands support `--json`. Ordinary phone status HTTP reads use a five-second
+timeout per request. Existing potentially long mutations retain their limits and
+uncertain outcomes are never automatically retried. Usage and validation errors
+exit 2; operational failures exit 1; success exits 0.
+
+The managed host command provides concise installation/lifecycle status with
+bounded component observations and useful next actions, including partial and
+unknown results when a probe stalls. This CLI contract is verified in disposable
+tests; OPS-01 still requires the shared authenticated owner HTTP/tool readiness
+schema, observation times and guest-safe presentation.
+
+## Implementation requirements
 
 ### OPS-01
 

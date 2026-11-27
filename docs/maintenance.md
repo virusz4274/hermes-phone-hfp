@@ -4,97 +4,129 @@ Installations, updates and destructive resets are explicitly invoked.
 There is no background auto-update or automatic full uninstall. `main` is the
 normal install source; there is no separate release branch or per-fix tagging process.
 
-## Installer behavior
+## Everyday commands
 
-| Installer | Changes when run | Service behavior |
-| --- | --- | --- |
-| `sudo bash setup/install.sh [--with-gemini] [--hermes-home …] [--hermes …] [--python …]` | Fresh host setup and wheel-based daemon environment; optional Hermes PM installation; refuses an existing `.venv` | Starts the HFP user service, restarts Bluetooth during host setup, and restarts a gateway only if it was previously running |
-| `python3 setup/update.py [--python …]` | Builds a replacement venv, retains recorded Python/features/home, updates the plugin via PM and selects the new environment | Refuses active calls/workers; restarts previously running services and verifies readiness |
-| `python3 setup/update.py --check` | Read-only layout, Python, native-binding, application-dependency and configuration checks | No service changes or Hermes bootstrap |
-| `python3 setup/reset.py [--hermes-home …] [--hermes …] [--check]` | Preview HFP-owned cleanup, including exact native job/session identities; default action is preview | Refuses active/unresolved work; no HFP data/service/dependency changes |
-| `python3 setup/reset.py [--hermes-home …] [--hermes …] --apply` | Permanently remove validated HFP configuration, credentials, state, owned native jobs/sessions, plugin and daemon environments | Uses native activity/deletion guards, stops gateways and disables/stops HFP; leaves services stopped |
-| `python3 setup/install_hermes.py --home … --hermes …` | Uses Hermes PM to publish the plugin and its bundled portable package, backs up replaced files, removes obsolete phone-plugin copies from discovery, enables the plugin, and connects both environment files to the routing YAML (creating an empty-route starter if missing) | Does not restart Hermes |
+Run `hfp-mcp` as the service user. The launcher lives in `~/.local/bin`, uses the
+host Python standard library, and stays available if the daemon venv is broken.
+Keep the source checkout at its recorded location. Only fixed host configuration
+changes request `sudo` access.
 
-The Hermes installer automates the routing file path and starter YAML. Setup does
-not choose caller numbers/routes, create Hermes profiles, provision provider
-credentials, or configure business integrations. Follow [Installation](install.md)
-to finish those steps. The combined installer/updater records one Hermes home;
-multi-profile orchestration remains manual.
+| Command | Effect |
+| --- | --- |
+| `hfp-mcp status [--json]` | Observe installation, mode, service, audio and phone state within a five-second budget |
+| `hfp-mcp doctor [--offline]` | Check configuration, prerequisites, authentication and capabilities |
+| `hfp-mcp enroll` | Open a bounded pairing window and select a handset |
+| `hfp-mcp disable [--check]` | Pause owned future work, stop/disable HFP and restore normal Bluetooth audio; keep data |
+| `hfp-mcp enable [--check]` | Restore HFP audio ownership and service; resume only eligible jobs paused by this installation |
+| `hfp-mcp restart [--check]` | Restart an enabled, idle daemon after configuration changes |
+| `hfp-mcp update [--check] [--no-pull] [--python …]` | Synchronize the current tracked Git branch and rebuild the daemon/plugin together |
+| `hfp-mcp reset [--apply]` | Preview by default; apply deletes HFP configuration, credentials, state and installation, restores audio, and keeps the launcher for reinstall |
+| `hfp-mcp uninstall [--apply] [--purge]` | Preview by default; apply removes installation and future automation, keeping saved HFP data unless `--purge` is selected |
+
+Advanced commands such as `phone`, `route`, `caller` and `transcript` remain available;
+use `hfp-mcp --help` and subcommand help. Existing successful JSON interfaces are
+preserved. Usage/validation failures exit 2; operational failures exit 1. Status
+reports observations, and `doctor` checks software prerequisites; neither proves
+that a provider accepts its credentials or that a live call has working audio.
+
+Fresh setup uses `python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes`.
+On an rc2 installation, use `python3 setup/cli.py update` once to install the global
+launcher. Source scripts remain available for advanced use. `setup/update.py`
+uses the unified update dispatcher; `setup/install_hermes.py` publishes only the
+plugin through Hermes PM and does not restart the gateway.
+The public installer holds the management lock throughout host setup. Run the
+low-level `setup/install.sh` fallback only when other management commands are
+stopped.
+
+Setup creates a routing path/starter YAML, but does not choose caller routes,
+create Hermes profiles or provision provider credentials. Follow
+[Installation](install.md) to finish these steps. Local profiles beneath the
+recorded Hermes home are included when their HFP stores/registrations prove
+ownership; remote/custom layouts require separate management.
 
 ## Updating an installation
 
-1. Finish active calls and continued/native phone work. Preserve local repository edits, then select or pull the desired code revision.
-2. Run `python3 setup/update.py --check` to inspect the recorded layout, interpreter, native bindings, dependencies and configuration. It does not build, create a lock, launch Hermes, or restart anything.
-3. Run `python3 setup/update.py` as the service user, without sudo. It prepares a new `.venv-<id>` before stopping services and installs a non-editable wheel. Future scheduled jobs are retained; active calls, tasks and firing workers prevent cutover.
-4. The updater uses Hermes's normal gateway stop guard, updates the plugin through PM, atomically selects the daemon venv through `.venv`, and restarts only previously running services. A foreground/custom gateway must be stopped manually; automatic service handling targets the standard systemd user units.
-5. Check phone status and `doctor`, then perform the relevant [hardware acceptance checks](phone-routing.md#hardware-acceptance). Live readiness checks apply only to services the updater restarted. Jobs resume under Hermes's normal timing/expiry rules; the updater does not reschedule them.
+1. Finish active calls and native phone work. Commit or otherwise preserve local
+   source changes. `hfp-mcp update --check` performs read-only source, layout,
+   interpreter, native-binding, dependency and configuration checks.
+2. Run `hfp-mcp update` as the service user. It requires a clean tracked branch,
+   fetches its upstream and permits only a fast-forward. It never switches
+   branches, discards commits, stashes edits or updates Hermes itself. Use
+   `--no-pull` to build an explicitly selected local revision, for offline repair
+   or development. `--check` does not fetch or build anything.
+3. The updater builds a non-editable replacement wheel in its final
+   `.venv-<id>` directory before cutover. It closes admission, snapshots and pauses
+   owned jobs, uses Hermes's normal gateway stop guard, publishes the matching
+   plugin through PM and atomically switches the `.venv` symlink.
+4. Previously running services are restarted. The original enabled/disabled mode
+   is preserved. Liveness is checked before reopening admission. Only unchanged,
+   authorized, strictly future jobs paused by this operation can resume; missed,
+   edited, revoked, manually paused or uncertain jobs stay held for review.
+5. Check `hfp-mcp status`, `hfp-mcp doctor` and the relevant
+   [hardware acceptance checks](phone-routing.md#hardware-acceptance).
 
-A restarted gateway requires a matching endpoint and valid Runs/bridge credentials
-in the daemon configuration for authenticated readiness to pass. Complete first-time
-routing setup before using the updater with a running gateway.
-
-The venv's `hfp-install.json` records host Python path/version, extras, Hermes
-home/launcher, Git revision/dirty status when available, and wheel SHA-256. Updates
-retain Gemini selection and do not run apt, restart Bluetooth, pull Git, or issue
-`hermes update`. They never modify Hermes's Python or install daemon packages into
-its environment. The host updater uses only the standard library and can diagnose
-a broken daemon venv. With services stopped, an environment retaining its install
-record can be rebuilt even if its Python executable is missing.
+The venv's `hfp-install.json` records host Python, selected extras, Hermes home and
+launcher, management-state location, source revision and wheel hash. Updates
+retain configuration and Gemini selection. They do not run apt or restart
+Bluetooth, and never pip-mutate Hermes's managed environment. A stopped
+installation with its record intact can be repaired even if daemon Python is
+missing. Foreground/custom gateways must be stopped manually; automatic handling
+uses the standard user services.
 
 ### Changing daemon Python
 
-Install the new interpreter and its matching D-Bus/GLib Python bindings on the
-host first. Then explicitly select it with
-`python3 setup/update.py --python /usr/bin/python3.13`. Both installation and
-updates use the central supported daemon range in `setup/runtime.py`; portable
-plugin compatibility is separate. Changing the supported range requires native
-validation, not just a metadata edit. Host patch-version drift is reported; a
-minor-version change is refused without explicit `--python`.
+Install a supported interpreter and its matching D-Bus/GLib bindings first, then
+run `hfp-mcp update --python /usr/bin/python3.13`. The daemon range is centralized
+in `setup/runtime.py`; portable plugin compatibility is separate. Minor-version
+changes require an explicit selection. Environments use system site packages for
+matching distro bindings; builds/services disable user-site packages.
 
-New daemon environments use system site packages to reuse matching distro
-bindings. Builds and the service disable user-site packages. Dependency validation
-checks the application's declared dependency closure and selected extras, not
-unrelated optional distro tools. Native and Gemini import checks run against the
-candidate in disposable user state.
+### Disable, reset and removal
 
-### Legacy clean reinstall
+Disable releases HFP's WirePlumber restrictions and stops the daemon's profile.
+It leaves Bluetooth pairing and shared packages intact. Native callbacks, report
+recovery and task admission also respect the durable disabled gate. Enable does
+not replay work that became due while disabled. Held jobs need explicit review.
 
-Old real-directory `.venv` installations are not migrated. The `0.1.1rc2` preview
-uses the explicit [reset and fresh-install procedure](../README.md#upgrading-an-old-installation-reset-and-reinstall).
-Finish active work, preview with `python3 setup/reset.py --check`, then use
-`--apply` to discard the old HFP installation/data before running the combined
-installer. Select `--hermes-home` and `--hermes` when using a non-default profile
-or launcher. No legacy HFP data is restored or migrated.
+Reset is a destructive fresh start. It clears HFP credentials, notes/history,
+workflow state and owned native jobs/sessions. The management journal and launcher
+remain so `hfp-mcp install` can reinstall. Legacy real-directory `.venv` layouts
+use this explicit reset/fresh-install path; no old data is migrated automatically.
 
-The helper works without the old daemon Python or a valid routing configuration.
-It snapshots old SQLite databases and WAL files into disposable storage for
-read-only discovery, and uses Hermes's managed runtime for guarded job/session
-and plugin removal. Ownership ledgers remain until native cleanup succeeds.
-Unknown ownership, unsupported custom/shared paths or active/unresolved work
-refuse cleanup. On failure, keep services stopped, resolve the blocker and rerun
-the preview; removed work is never replayed. Rerunning completed cleanup is safe.
+Uninstall retires future actions and revokes their authority before removing the
+plugin. Its default retained data includes HFP configuration, credentials, caller
+notes and history. Profile HFP environment assignments are retained privately for
+a later explicit reinstall; shared Hermes settings/provider credentials remain.
+Reinstalling cannot revive retired calls or reports. `--purge` also deletes saved
+HFP data. Neither form removes the source checkout, unrelated native chats/jobs,
+Bluetooth bonds or shared dependencies. Operator backups and root's private host
+configuration snapshots follow separate retention; purge does not erase those
+copies.
 
-Only HFP-owned files and shared configuration entries are removed. Unrelated
-Hermes profiles/settings/provider credentials/jobs/history, shared native databases
-and execution logs, Bluetooth bonds and shared system packages remain. Historical
-Hermes delivery/execution logs follow Hermes's own retention. The normal installer
-may retain host configuration safety backups; reset is not a system-wide purge.
-After fresh installation, configure HFP credentials and routes, start the gateway
-manually and check status/readiness. Live call acceptance remains separate.
+Host restoration uses a root-owned ownership journal. Only unchanged owned files
+or exact recognized legacy HFP templates may be removed. Edited/unknown files
+refuse mutation. Shared BlueZ settings are restored only when their preimage is
+proven; legacy settings with unknown provenance remain. Audio restoration occurs
+before destructive data cleanup. Previously running Hermes gateways are restarted
+without the removed plugin; an already stopped gateway stays stopped.
 
-### Update failure recovery
+### Failure recovery
 
-Preparation failures leave the selected environment and services untouched.
-After cutover begins, failures leave affected services stopped and print the
-previous/candidate environment paths. The previous `.venv-<id>` remains available;
-there is no automatic cross-component rollback or resume journal.
+Operations retain a private journal under `~/.local/state/hfp-mcp-management/`
+(or the recorded state location). Preparation leaves the selected environment
+intact. After cutover, failures leave admission closed and affected services
+stopped. Resolve the reported blocker and retry the same command. Paused-job
+snapshots survive retries, including a lost native response. After an unfinished
+install/update/enable/restart, `hfp-mcp disable` can also close the installation
+safely while retaining the original pause identities. A reset/uninstall preview
+can recover an unfinished nondestructive operation through fresh ownership and
+idle checks; applying it still requires explicit `--apply`. No automatic
+cross-component rollback or catch-up occurs.
 
-Keep services stopped while diagnosing the failure. Correct the package/configuration
-problem and rerun the updater, or manually repoint `.venv` to the printed previous
-environment using a replacement symlink and atomic rename. Reapply the matching
-plugin code through Hermes PM before restarting both services. Never move a built
-venv, pip-mutate Hermes, or restore old databases over newer execution claims. A
-plugin backup does not roll back Python dependencies or external actions.
+Keep the previous/candidate environment paths printed by an update. Do not move
+a built venv, replace execution databases with older copies or pip-mutate Hermes.
+A plugin backup does not roll back dependencies or external actions. Inspect
+`status` and the journal locally; do not publish private configuration or tokens.
 
 ## Editing configuration
 
@@ -114,9 +146,9 @@ and let its activity guard finish or refuse active work before retrying calls.
 
 Use `main` as the source for installs and fixes. The `development` branch may be
 used to prepare a group of changes before opening a pull request to `main`; it is
-not a separate user-facing release channel. Update the checkout with
-`git pull --ff-only origin main`, then run the updater from that revision.
-Pulling alone does not alter wheel-installed components.
+not a separate user-facing release channel. `hfp-mcp update` follows the current
+branch's configured upstream, including development checkouts. Pulling alone does
+not alter wheel-installed components.
 
 There is no release ceremony or tag for each maintenance change. The package
 version remains build metadata; it does not identify every change installed from
@@ -183,9 +215,11 @@ the phone's Bluetooth settings or use the daemon's `connect_and_wait` MCP tool.
 Restart `hfp-mcp.service` after changing the routing YAML. Profile readiness or
 an HTTP health response alone does not prove the handset is connected.
 
-## Manual full removal
+## Manual recovery fallback
 
-This procedure removes an installed phone integration. It does not delete the new source checkout or unrelated Hermes profiles.
+Prefer the guarded `hfp-mcp uninstall` preview and `--apply` command. Use this
+manual procedure only when repairing a layout that the ownership checks refuse.
+It removes an installed phone integration. It does not delete the new source checkout or unrelated Hermes profiles.
 
 1. Cancel future phone workflow attempts while the plugin is available, settle active call/decision/report workers, then stop affected Hermes gateways and disable the phone daemon:
 
@@ -207,7 +241,7 @@ Shared dependencies and user lingering may also be used by Hermes or other servi
 The Bluetooth installer validates prerequisites before changing packages or host
 configuration. Run `sudo bash setup/install.sh --check` in a fresh checkout to
 repeat that validation; for an existing new-layout environment, use
-`python3 setup/update.py --check`.
+`hfp-mcp update --check`.
 A real install first prints a snapshot under `/var/lib/hfp-mcp/backups/`. Each
 snapshot is private to root and includes `manifest.json` plus numbered file copies.
 The manifest records the original path, whether it existed, its owner/group, mode,
