@@ -20,6 +20,11 @@ import uuid
 import zipfile
 
 
+sys.dont_write_bytecode = True
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
 MIN_PYTHON = (3, 11)
 MAX_PYTHON = (3, 13)
 PYTHON_RANGE = f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}–{MAX_PYTHON[0]}.{MAX_PYTHON[1]}"

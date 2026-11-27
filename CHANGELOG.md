@@ -5,6 +5,8 @@
 - Keep the public install command's lock across privileged environment
   preparation without reacquiring a competing lock. Preserve exclusion until
   the last installer process exits, including interrupted parent commands.
+- Resolve setup helpers when environment preparation runs directly from a
+  script, including outside the checkout and without a caller-supplied path.
 - Add `reset --keep-config` and `install --keep-config` for a clean reinstall
   that preserves existing environment files, routing and credentials while
   clearing HFP history, jobs, runtime state and installed components. Refuse

@@ -490,6 +490,38 @@ def test_stdin_lock_flag_requires_managed_preparation(tmp_path, monkeypatch, act
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("run_name", ["_isolated_runtime_probe", "__main__"])
+def test_source_script_bootstraps_sibling_setup_imports_in_isolated_execution(tmp_path, run_name):
+    root = Path(__file__).resolve().parents[1]
+    elsewhere = tmp_path / "unrelated working directory"
+    elsewhere.mkdir()
+    state = tmp_path / "untouched-user-state/management.json"
+    code = '''
+import json,runpy,sys
+from pathlib import Path
+script, run_name = sys.argv[1:3]
+root = Path(script).resolve().parents[1]
+assert str(root) not in sys.path
+sys.argv = [script, "--help"]
+try:
+    runpy.run_path(script, run_name=run_name)
+except SystemExit as stopped:
+    assert run_name == "__main__" and stopped.code == 0
+# This is the late sibling import used when build_environment records its gate.
+# Exercise it without invoking pip, venv creation or a package builder.
+from setup import management
+assert Path(management.__file__).resolve() == root / "setup/management.py"
+print(json.dumps({"management_file": str(management.state_path())}))
+'''
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", code,
+                             str(root / "setup/runtime.py"), run_name],
+                            cwd=elsewhere, env={"HOME": str(tmp_path), "HFP_MCP_MANAGEMENT_FILE": str(state)},
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) == {"management_file": str(state)}
+    assert not state.parent.exists()
+
+
 def test_missing_native_bindings_fail_before_build(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime.shutil, "which", lambda _: "/host/python")
     def probe(command, **kwargs):
