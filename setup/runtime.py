@@ -133,15 +133,40 @@ def validate_update_lock(repo, descriptor):
     os.set_inheritable(descriptor, False)
 
 
+def _require_borrowed_lock_held(repo):
+    """An explicit marker and matching inode do not prove a parent holds flock."""
+    probe = os.open(Path(repo) / ".hfp-update.lock", os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        validate_update_lock(repo, probe)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        # This independent description could acquire the file, so nobody held
+        # the supposed parent lock. Release only this probe and refuse adoption.
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        raise ValueError("The parent installation lock is not held")
+    finally:
+        os.close(probe)
+
+
 @contextmanager
-def update_lock(repo, *, inherited_fd=None):
+def update_lock(repo, *, inherited_fd=None, borrowed_fd=None, handoff=False):
+    if inherited_fd is not None and borrowed_fd is not None:
+        raise ValueError("Choose one installation lock handoff")
     path = Path(repo) / ".hfp-update.lock"
-    if inherited_fd is None:
+    if borrowed_fd is not None:
+        # sudo and runuser preserve stdin. Duplication retains the parent's
+        # locked open-file description without taking ownership of its fd.
+        descriptor = os.dup(borrowed_fd)
+    elif inherited_fd is None:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     else:
         descriptor = inherited_fd
     try:
         validate_update_lock(repo, descriptor)
+        if borrowed_fd is not None:
+            _require_borrowed_lock_held(repo)
     except BaseException:
         os.close(descriptor)
         raise
@@ -153,7 +178,14 @@ def update_lock(repo, *, inherited_fd=None):
         try:
             yield handle
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            # LOCK_UN affects every descriptor for this open-file description,
+            # including the outer CLI's lock spanning the privileged installer.
+            # A borrower closes only its duplicate; the parent releases its lock.
+            # The public install may be interrupted while its privileged child
+            # is still exiting. Closing the owner instead keeps a handed-off
+            # lock held until the final child descriptor has also been closed.
+            if borrowed_fd is None and not handoff:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 @lru_cache(maxsize=1)
@@ -405,7 +437,10 @@ def main():
     parser.add_argument("--hermes-home", type=Path)
     parser.add_argument("--hermes", default="hermes")
     parser.add_argument("--environment", type=Path)
+    parser.add_argument("--lock-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.lock_stdin and (args.action != "prepare" or os.environ.get("HFP_MCP_INSTALL_LOCK_STDIN") != "1"):
+        parser.error("The stdin lock handoff requires the managed installer preparation")
     repo = args.repo.resolve()
     try:
         if args.action == "activate":
@@ -413,7 +448,7 @@ def main():
                 parser.error("activate requires --environment")
             activate(repo, args.environment.absolute())
         else:
-            with update_lock(repo):
+            with update_lock(repo, borrowed_fd=0 if args.lock_stdin else None):
                 validate_fresh(repo)
                 info = probe_python(args.python, native=True)
                 home, launcher = validate_home(args.hermes_home, args.hermes)

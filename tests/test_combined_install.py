@@ -16,7 +16,8 @@ def combined_install(tmp_path):
     script = (source / "setup/install.sh").read_text()
     # Include preparation so a check placed before PM publication is exercised.
     # Exclude the privileged host-package/configuration prelude and live probes.
-    fragment = script[script.index('CANDIDATE="$('):script.index('\nif ! runuser', script.index('CANDIDATE="$('))]
+    preparation = 'if [ "${HFP_MCP_INSTALL_LOCK_STDIN:-}" = "1" ]; then\n    PREPARE_ARGS+=(--lock-stdin)'
+    fragment = script[script.index(preparation):script.index('\nif ! runuser', script.index('CANDIDATE="$('))]
     failure_handler = script[script.index("on_install_failure() {"):script.index("trap on_install_failure EXIT")]
     repo = tmp_path / "checkout with spaces"
     setup = repo / "setup"
@@ -49,6 +50,7 @@ if mode == "python":
     elif name == "runtime.py":
         record(["runtime", args[0]])
         if args[0] == "prepare":
+            record(["runtime", "borrowed-lock", "--lock-stdin" in args])
             print(str(Path(os.environ["INSTALL_REPO"]) / ".venv-candidate"))
     elif name == "render_hfp_env.py":
         record(["environment", "render", "--preserve-env" in args])
@@ -151,6 +153,7 @@ bluetoothctl() { :; }
             "INSTALL_SOURCE": str(source / "src"), "INSTALL_EVENTS": str(events),
             "INSTALL_GATEWAY_ACTIVE": str(int(gateway_active)), "INSTALL_CHECK_FAILS": str(int(check_fails)),
             "INSTALL_KEEP_CONFIG": str(keep_config).lower(),
+            "HFP_MCP_INSTALL_LOCK_STDIN": "1",
         }
         result = subprocess.run(["bash", str(harness)], cwd=tmp_path, env=env,
             capture_output=True, text=True, timeout=15)
@@ -171,6 +174,7 @@ def test_clean_combined_install_publishes_dependencies_before_check_and_starts_o
     result, events = combined_install(gateway_active=gateway_active, check_fails=check_fails, keep_config=keep_config)
     assert ["environment", "render", keep_config] in events
     assert ["plugin", "keep-config", keep_config] in events
+    assert ["runtime", "borrowed-lock", True] in events
     if keep_config:
         assert not any(event[:3] == ["management", "management.py", "sync"] for event in events)
         assert not any(event[:3] == ["management", "lifecycle.py", "--restore-retained-env"] for event in events)

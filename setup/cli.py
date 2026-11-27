@@ -120,15 +120,19 @@ def install(repo, args):
         # Keep the host CLI and all Hermes/user state outside sudo. The explicit
         # installer is the privileged host operation, with the caller pinned.
         command = ["sudo", "--", "env", "SERVICE_USER=" + pwd.getpwuid(os.getuid()).pw_name,
-                   "HFP_MCP_MANAGEMENT_FILE=" + str(management.state_path()), *command]
+                   "HFP_MCP_MANAGEMENT_FILE=" + str(management.state_path()),
+                   "HFP_MCP_INSTALL_LOCK_STDIN=1", *command]
     if args.check:
         subprocess.run(command, check=True)
     else:
         # Keep the user-owned lock in this process across the entire sudo host
         # installer; never open a user-controlled lock as root.
-        with runtime.update_lock(repo):
+        with runtime.update_lock(repo, handoff=True) as held_lock:
             management.validate_launcher(repo)
-            subprocess.run(command, check=True)
+            # Standard descriptors survive sudo/runuser. The preparation child
+            # validates and borrows this exact locked open-file description;
+            # only this parent releases it after the entire installer exits.
+            subprocess.run(command, check=True, stdin=held_lock)
     if not args.check and str(management.launcher_path().parent) not in os.environ.get("PATH", "").split(os.pathsep):
         print('Installed ~/.local/bin/hfp-mcp. Add it to PATH: export PATH="$HOME/.local/bin:$PATH"')
 

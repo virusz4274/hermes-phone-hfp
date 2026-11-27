@@ -47,6 +47,9 @@ fi
 if [ -n "${HFP_MCP_MANAGEMENT_FILE:-}" ]; then
     USER_RUN+=("HFP_MCP_MANAGEMENT_FILE=$HFP_MCP_MANAGEMENT_FILE")
 fi
+if [ "${HFP_MCP_INSTALL_LOCK_STDIN:-}" = "1" ]; then
+    USER_RUN+=(HFP_MCP_INSTALL_LOCK_STDIN=1)
+fi
 HOST_ARGS=(--repo "$REPO_DIR" --user "$SERVICE_USER" --python "$DAEMON_PYTHON")
 if $KEEP_CONFIG; then
     HOST_ARGS+=(--keep-config)
@@ -132,6 +135,9 @@ if $WITH_GEMINI; then
 fi
 if [ -n "$PLUGIN_HOME" ]; then
     PREPARE_ARGS+=(--hermes-home "$PLUGIN_HOME" --hermes "$HERMES_LAUNCHER")
+fi
+if [ "${HFP_MCP_INSTALL_LOCK_STDIN:-}" = "1" ]; then
+    PREPARE_ARGS+=(--lock-stdin)
 fi
 CANDIDATE="$("${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" "${PREPARE_ARGS[@]}")"
 "${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" activate --repo "$REPO_DIR" --environment "$CANDIDATE"

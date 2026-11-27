@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -351,6 +352,142 @@ def test_nested_update_lock_refuses_second_writer(tmp_path):
         with pytest.raises(ValueError, match="Another installation"):
             with runtime.update_lock(tmp_path):
                 pytest.fail("second writer admitted")
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_borrowed_lock_never_unlocks_or_closes_outer_installer_lock(tmp_path, fail):
+    with runtime.update_lock(tmp_path) as outer:
+        original = outer.fileno()
+        try:
+            with runtime.update_lock(tmp_path, borrowed_fd=original) as borrowed:
+                assert borrowed.fileno() != original
+                with pytest.raises(ValueError, match="Another installation"):
+                    with runtime.update_lock(tmp_path):
+                        pytest.fail("a concurrent installer acquired the borrowed lock")
+                if fail:
+                    raise RuntimeError("fixture preparation failure")
+        except RuntimeError:
+            assert fail
+        assert not outer.closed and outer.fileno() == original
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(tmp_path):
+                pytest.fail("borrowed cleanup unlocked the parent installer")
+    with runtime.update_lock(tmp_path):
+        pass
+
+
+def test_borrowed_lock_rejects_unrelated_stdin_without_touching_parent_lock(tmp_path):
+    unrelated = tmp_path / "unrelated"
+    unrelated.write_text("preserve unrelated file")
+    with runtime.update_lock(tmp_path) as outer, unrelated.open("r") as wrong:
+        with pytest.raises(ValueError, match="Invalid inherited"):
+            with runtime.update_lock(tmp_path, borrowed_fd=wrong.fileno()):
+                pytest.fail("unrelated descriptor admitted")
+        assert not wrong.closed and not outer.closed
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(tmp_path):
+                pytest.fail("failed validation released the parent lock")
+    assert unrelated.read_text() == "preserve unrelated file"
+
+
+def test_borrowed_lock_rejects_matching_but_unlocked_descriptor(tmp_path):
+    path = tmp_path / ".hfp-update.lock"
+    path.touch(mode=0o600)
+    with path.open("a") as unlocked:
+        with pytest.raises(ValueError, match="parent installation lock is not held"):
+            with runtime.update_lock(tmp_path, borrowed_fd=unlocked.fileno()):
+                pytest.fail("an unheld installation lock was accepted")
+        assert not unlocked.closed
+    with runtime.update_lock(tmp_path):
+        pass
+
+
+def test_borrowed_lock_rejects_competing_open_description(tmp_path):
+    with runtime.update_lock(tmp_path) as owner, (tmp_path / ".hfp-update.lock").open("a") as competing:
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(tmp_path, borrowed_fd=competing.fileno()):
+                pytest.fail("a competing description was mistaken for the parent's lock")
+        assert not owner.closed and not competing.closed
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(tmp_path):
+                pytest.fail("competing adoption released the real owner")
+
+
+def test_prepare_borrows_parent_stdin_lock_across_real_process_without_building(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    child = '''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from setup import runtime
+repo = Path(sys.argv[2])
+runtime.probe_python = lambda *a, **kw: {"base_python": "/synthetic/python", "python_version": "3.13.5"}
+runtime.build_environment = lambda *a, **kw: repo / ".venv-not-created"
+sys.argv = ["runtime.py", "prepare", "--repo", str(repo), "--lock-stdin"]
+runtime.main()
+'''
+    with runtime.update_lock(tmp_path) as outer:
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", child, str(root), str(tmp_path)],
+                                stdin=outer, capture_output=True, text=True, timeout=15,
+                                env={**os.environ, "HFP_MCP_INSTALL_LOCK_STDIN": "1"})
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == str(tmp_path / ".venv-not-created")
+        assert not (tmp_path / ".venv-not-created").exists()
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(tmp_path):
+                pytest.fail("the preparation subprocess released the outer install lock")
+    with runtime.update_lock(tmp_path):
+        pass
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_handed_off_lock_survives_parent_exit_until_child_descriptor_closes(tmp_path, interrupted):
+    release = tmp_path / "release-child"
+    code = '''
+import sys,time
+from pathlib import Path
+print("child holds stdin", flush=True)
+while not Path(sys.argv[1]).exists():
+    time.sleep(0.01)
+'''
+    child = None
+    try:
+        try:
+            with runtime.update_lock(tmp_path, handoff=True) as outer:
+                child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code, str(release)],
+                                         stdin=outer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                assert child.stdout.readline().strip() == "child holds stdin"
+                if interrupted:
+                    raise RuntimeError("fixture parent interrupted")
+        except RuntimeError:
+            assert interrupted
+        assert outer.closed
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(tmp_path):
+                pytest.fail("parent exit released its still-running child's lock")
+        release.touch()
+        _, error = child.communicate(timeout=10)
+        assert child.returncode == 0, error
+        with runtime.update_lock(tmp_path):
+            pass
+    finally:
+        if child is not None and child.poll() is None:
+            child.terminate()
+            child.communicate(timeout=10)
+
+
+@pytest.mark.parametrize("action,marker", [("prepare", None), ("activate", "1")])
+def test_stdin_lock_flag_requires_managed_preparation(tmp_path, monkeypatch, action, marker, capsys):
+    monkeypatch.setattr(sys, "argv", ["runtime.py", action, "--repo", str(tmp_path), "--lock-stdin"])
+    if marker is None:
+        monkeypatch.delenv("HFP_MCP_INSTALL_LOCK_STDIN", raising=False)
+    else:
+        monkeypatch.setenv("HFP_MCP_INSTALL_LOCK_STDIN", marker)
+    with pytest.raises(SystemExit) as stopped:
+        runtime.main()
+    assert stopped.value.code == 2
+    assert "stdin lock handoff" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
 
 
 def test_missing_native_bindings_fail_before_build(tmp_path, monkeypatch):

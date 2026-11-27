@@ -348,13 +348,38 @@ def test_public_install_holds_user_lock_for_entire_privileged_child(checkout, mo
     args = SimpleNamespace(python="/usr/bin/python3", with_gemini=False, hermes_home=None,
                            hermes="hermes", check=False, keep_config=keep_config)
     seen = []
-    def privileged_child(command, *, check):
+    actual_run = subprocess.run
+    def privileged_child(command, *, check, stdin):
         seen.append(command)
         assert command[0:3] == ["sudo", "--", "env"]
         assert ("--keep-config" in command) is keep_config
+        assert "HFP_MCP_INSTALL_LOCK_STDIN=1" in command
+        runtime.validate_update_lock(checkout, stdin.fileno())
         with pytest.raises(ValueError, match="Another installation"):
             with runtime.update_lock(checkout):
                 pytest.fail("second writer admitted while installer runs")
+        # Exercise the actual prepare entrypoint and fd handoff rather than
+        # mocking away the nested lock that caused live installation to fail.
+        program = '''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from setup import runtime
+repo=Path(sys.argv[2])
+runtime.probe_python=lambda *a, **k: {}
+runtime.validate_home=lambda *a: (None, None)
+runtime.build_environment=lambda *a: repo/'.venv-prepared'
+sys.argv=['runtime.py','prepare','--repo',str(repo),'--lock-stdin']
+runtime.main()
+'''
+        child = actual_run([sys.executable, "-B", "-c", program,
+                            str(Path(runtime.__file__).parents[1]), str(checkout)],
+                           stdin=stdin, capture_output=True, text=True, timeout=10,
+                           env={**os.environ, "HFP_MCP_INSTALL_LOCK_STDIN": "1"})
+        assert child.returncode == 0, child.stderr
+        with pytest.raises(ValueError, match="Another installation"):
+            with runtime.update_lock(checkout):
+                pytest.fail("preparation released the outer install lock")
         if failed:
             raise subprocess.CalledProcessError(1, command)
         return subprocess.CompletedProcess(command, 0)
