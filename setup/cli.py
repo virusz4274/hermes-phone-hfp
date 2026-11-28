@@ -143,6 +143,7 @@ def install(repo, args):
 
 def update_command(repo, args, argv):
     from setup import git_update, management, runtime, update
+    runtime.require_current_installation(runtime.read_installation(repo)[1])
     preservation = {"keep_config": True} if getattr(args, "keep_config", False) else {}
     if getattr(args, "patch_hermes", False):
         preservation["patch_hermes"] = True

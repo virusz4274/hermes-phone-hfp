@@ -15,7 +15,8 @@ from setup import runtime, update, management, lifecycle
 
 def record(home=None):
     return {
-        "format": 1, "base_python": "/usr/bin/python3.13", "python_version": "3.13.5",
+        "format": 1, "installation_epoch": runtime.INSTALLATION_EPOCH,
+        "base_python": "/usr/bin/python3.13", "python_version": "3.13.5",
         "extras": ["daemon", "gemini-live"], "hermes_home": str(home) if home else None,
         "hermes_launcher": "/bin/true" if home else None,
         "git_commit": "old", "git_dirty": False, "wheel_sha256": "a" * 64,
@@ -47,6 +48,8 @@ def deployment(tmp_path, monkeypatch):
     service_home.mkdir()
     monkeypatch.setenv("HOME", str(service_home))
     monkeypatch.setenv("XDG_STATE_HOME", str(service_home / ".local/state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(service_home / "run"))
+    monkeypatch.setenv("HERMES_HOME", str(service_home / ".hermes"))
     monkeypatch.setenv("HFP_MCP_MANAGEMENT_FILE", str(service_home / ".local/state/hfp-mcp-management/state.json"))
     home = tmp_path / "hermes"
     home.mkdir()
@@ -166,6 +169,7 @@ def test_fresh_build_records_wheel_and_activates_without_renaming(deployment):
     target, installed = runtime.read_installation(repo)
     assert target == candidate and candidate.exists() and old.exists()
     assert installed["extras"] == ["daemon"]
+    assert installed["installation_epoch"] == runtime.INSTALLATION_EPOCH
     assert installed["wheel_sha256"] == hashlib.sha256(b"application wheel").hexdigest()
     assert installed["git_commit"] == "b" * 40
     assert installed["package_version"] == installed["build_identity"]["version"]
@@ -173,6 +177,31 @@ def test_fresh_build_records_wheel_and_activates_without_renaming(deployment):
     assert "--system-site-packages" in commands[0]
     assert not any("-e" in command for command in commands)
     assert all(command[1] == "-I" for command in commands if "pip" in command)
+
+
+@pytest.mark.parametrize("epoch", [None, False, True, 0, 2, "1"])
+@pytest.mark.parametrize("check", [False, True])
+@pytest.mark.parametrize("keep_config", [False, True])
+def test_old_installation_cannot_update_or_preserve_data_across_boundary(
+    deployment, monkeypatch, epoch, check, keep_config,
+):
+    repo, home, old, states, commands, _ = deployment
+    path = old / runtime.RECORD
+    value = json.loads(path.read_text())
+    if epoch is None:
+        value.pop("installation_epoch")
+    else:
+        value["installation_epoch"] = epoch
+    path.write_text(json.dumps(value))
+    before = contents(repo), contents(home), contents(Path.home())
+    monkeypatch.setattr(runtime, "probe_python", lambda *a, **kw: pytest.fail("old installation was probed"))
+
+    with pytest.raises(ValueError, match="full HFP reset and clean installation"):
+        update.perform_update(repo, check=check, keep_config=keep_config)
+
+    assert (contents(repo), contents(home), contents(Path.home())) == before
+    assert all(states.values()) and commands == []
+    assert runtime.read_installation(repo)[1].get("installation_epoch") == epoch
 
 
 def test_repeat_update_retains_python_gemini_data_and_previous_venvs(deployment):
@@ -600,7 +629,10 @@ runtime.main()
     with runtime.update_lock(tmp_path) as outer:
         result = subprocess.run([sys.executable, "-I", "-B", "-c", child, str(root), str(tmp_path)],
                                 stdin=outer, capture_output=True, text=True, timeout=15,
-                                env={**os.environ, "HFP_MCP_INSTALL_LOCK_STDIN": "1"})
+                                env={**os.environ, "HFP_MCP_INSTALL_LOCK_STDIN": "1", "HOME": str(tmp_path),
+                                     "XDG_STATE_HOME": str(tmp_path / "state"),
+                                     "XDG_RUNTIME_DIR": str(tmp_path / "run"),
+                                     "HERMES_HOME": str(tmp_path / "hermes")})
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == str(tmp_path / ".venv-not-created")
         assert not (tmp_path / ".venv-not-created").exists()

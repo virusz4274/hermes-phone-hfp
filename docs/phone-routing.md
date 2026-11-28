@@ -11,9 +11,11 @@ Run one `hfp-mcp` Bluetooth owner. Its in-process controller selects the caller'
 The daemon and phone plugin must read equivalent phone routing configuration. The Hermes installer selects the explicit existing routing path or the default `~/.config/hfp-mcp/routing.yaml` and writes `HFP_MCP_CONFIG` in both local environment files. Use its `--phone-config` option for a custom path. On separate hosts, keep the routing content equivalent and use the appropriate local path on each host. Keep secrets outside YAML.
 
 The daemon environment is `~/.config/hfp-mcp/.env`; it sits beside
-`routing.yaml`. Existing installations must complete
-[the manual path upgrade](maintenance.md#configuration-paths-and-migration)
-before upgrading; no automatic migration or legacy fallback is provided.
+`routing.yaml`. Older installations must complete
+[the full reset and clean install](maintenance.md#clean-install-boundary)
+before upgrading. HFP settings, credentials and history are cleared; no automatic
+migration or legacy fallback is provided. Later updates within the new
+installation generation preserve data normally.
 The YAML schema is unchanged, including optional `server`, `bluetooth` and
 `privacy` sections.
 
@@ -838,7 +840,7 @@ Use HTTPS or an SSH tunnel between hosts. The router rejects plaintext non-loopb
 
 ## Reinstalling and removing the plugin
 
-Rerun the plugin installer to install the current checkout. It stages the new files first, backs up the existing plugin and Hermes YAML under `<Hermes home>/hfp-phone-backups/<timestamp>/`, and installs one `hfp-phone` plugin. Obsolete awareness plugins and old discoverable phone-plugin backups are moved into that backup directory. Existing adapter-specific plugin settings are cleared; other plugins, model settings and caller notes are preserved.
+For installations created after the clean-install boundary, rerun the plugin installer to install the current checkout. It stages the new files first, backs up the existing plugin and Hermes YAML under `<Hermes home>/hfp-phone-backups/<timestamp>/`, and installs one `hfp-phone` plugin. Obsolete awareness plugins and old discoverable phone-plugin backups are moved into that backup directory. Existing adapter-specific plugin settings are cleared; other plugins, model settings and caller notes are preserved. A plugin-only reinstall does not replace the required full reset for older installations.
 
 Restart the selected Hermes gateway after installation. No gateway restart is performed by the plugin installer.
 

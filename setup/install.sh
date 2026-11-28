@@ -60,8 +60,8 @@ if $PATCH_HERMES && [ -z "$PLUGIN_HOME" ]; then
 fi
 if $KEEP_CONFIG; then
     HOST_ARGS+=(--keep-config)
-    if [ -n "$PLUGIN_HOME" ]; then HOST_ARGS+=(--hermes-home "$PLUGIN_HOME"); fi
 fi
+if [ -n "$PLUGIN_HOME" ]; then HOST_ARGS+=(--hermes-home "$PLUGIN_HOME"); fi
 
 echo "==> Checking host prerequisites before changes"
 python3 "$SCRIPT_DIR/host_config.py" "${HOST_ARGS[@]}"
@@ -152,6 +152,7 @@ fi
 if [ "${HFP_MCP_INSTALL_LOCK_STDIN:-}" = "1" ]; then
     PREPARE_ARGS+=(--lock-stdin)
 fi
+if $KEEP_CONFIG; then PREPARE_ARGS+=(--keep-config); fi
 CANDIDATE="$("${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" "${PREPARE_ARGS[@]}")"
 "${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" activate --repo "$REPO_DIR" --environment "$CANDIDATE"
 "${USER_RUN[@]}" python3 "$SCRIPT_DIR/management.py" prepare --repo "$REPO_DIR" --fresh

@@ -20,10 +20,11 @@ See [current feature availability](docs/compatibility.md#deferred-run-identity).
 
 HFP configuration lives in `~/.config/hfp-mcp/`: `.env` holds credentials and
 runtime settings; `routing.yaml` holds caller routes and permissions.
-**Breaking path change:** existing installations must move the old files and
-update their HFP path references manually before upgrading. There is no legacy
-fallback or automatic file migration. Follow
-[the manual upgrade steps](docs/maintenance.md#configuration-paths-and-migration).
+**Breaking clean-install requirement:** older installations must clear their HFP
+configuration and data with a full reset, then install and configure again.
+Moving files or using `--keep-config` cannot cross this boundary. There is no
+legacy fallback or automatic migration. Follow
+[the clean-install steps](docs/maintenance.md#clean-install-boundary).
 
 From a checkout of the newest version, run initial setup as your normal user:
 
@@ -31,15 +32,16 @@ From a checkout of the newest version, run initial setup as your normal user:
 python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
 ```
 
-For an existing wheel-layout installation without the global command, bootstrap it with
-`python3 setup/cli.py update`. Installation/update creates
+For an installation created after this boundary without the global command,
+bootstrap it with `python3 setup/cli.py update`. Installation/update creates
 `~/.local/bin/hfp-mcp`; add `~/.local/bin` to `PATH` if your shell does not already
 include it. Afterwards commands work from any directory without activating a
 virtual environment. Run the CLI without sudo; it requests administrator access
 only for host changes. Finish [phone, credential and caller-route setup](docs/install.md)
 after a fresh installation.
 
-To opt in to the bundled Hermes identity patch on an existing installation:
+To opt in to the bundled Hermes identity patch on an installation created after
+the clean-install boundary:
 
 ```bash
 hfp-mcp update --patch-hermes --check
@@ -77,7 +79,9 @@ Disable, enable, restart, install and update also support `--check`. Reset and
 uninstall preview by default; deletion requires `--apply`. Missed times are never
 run as catch-up calls. Changed, expired or uncertain work stays held for explicit
 review. Uninstall cancels future phone work permanently, even when history is
-retained; reinstalling does not revive it.
+retained; reinstalling does not revive it. Retained history and runtime/plugin
+stores must be cleared before fresh installation, including within the new
+installation generation.
 
 Updates follow the current branch's upstream, whether `main`, `development` or
 another tracked branch. Dirty, detached, untracked or diverged checkouts refuse
@@ -90,12 +94,14 @@ or change services.
 
 ### Reset for a fresh installation
 
-Legacy real-directory `.venv` installations are not migrated automatically. Use
-the source dispatcher if the global command is not installed:
+From the updated source checkout, preview and apply the full reset before
+installing. Do not use `--keep-config` for this breaking upgrade. The source
+dispatcher works even when the old global command is missing:
 
 ```bash
 python3 setup/cli.py reset --check
 python3 setup/cli.py reset --apply
+python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --check
 python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
 ```
 
@@ -105,9 +111,15 @@ and keeps the recovery launcher so `hfp-mcp install` remains available after the
 daemon environment is removed. Unrelated Hermes data, provider settings, jobs,
 Bluetooth pairing and shared system packages remain. Unknown ownership, active
 or unresolved work and unsupported custom storage paths refuse cleanup.
+`hfp-mcp uninstall --apply --purge` is the alternative full-removal path. A default
+uninstall retains data and does not satisfy this clean-install requirement.
 
 After reset/install, configure the phone, Gemini key, binding credentials and
 caller routes again. With no caller route, incoming calls are not admitted.
+A reset clears the optional Hermes patch opt-in; add `--patch-hermes` to the
+fresh install commands if you want it. Operator backups are separate and are
+never restored automatically. Later updates from the new installation preserve
+configuration and data normally.
 A live service is not proof that calling or provider access works. See
 [maintenance](docs/maintenance.md) for recovery and ownership limits.
 

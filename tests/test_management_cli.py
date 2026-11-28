@@ -18,6 +18,7 @@ def private_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(home / "run"))
     monkeypatch.delenv(cli.RESUME_ENV, raising=False)
     monkeypatch.setenv("HFP_MCP_MANAGEMENT_FILE", str(home / ".local/state/hfp-mcp-management/state.json"))
     return home
@@ -32,6 +33,13 @@ def checkout(tmp_path):
     for name in ("setup/cli.py", "src/hfp_mcp/cli_parser.py", "pyproject.toml"):
         shutil.copy2(root / name, repo / name)
     return repo
+
+
+@pytest.fixture
+def current_installation(checkout, monkeypatch):
+    monkeypatch.setattr(runtime, "read_installation", lambda repo: (
+        checkout / ".venv-current", {"installation_epoch": runtime.INSTALLATION_EPOCH},
+    ))
 
 
 def state(mode="enabled", closed=False):
@@ -178,7 +186,7 @@ def test_update_preserves_disabled_state_and_install_is_explicit(checkout):
     assert finished["paused_profiles"] == previous["paused_profiles"]
 
 
-def test_update_check_never_bootstraps_management(checkout, monkeypatch):
+def test_update_check_never_bootstraps_management(checkout, monkeypatch, current_installation):
     calls = []
     monkeypatch.setattr(git_update, "inspect", lambda repo, **kw: calls.append(("source", kw)) or {"source_sync": "current"})
     monkeypatch.setattr(update, "perform_update", lambda repo, **kw: calls.append(("backend", kw)))
@@ -187,7 +195,7 @@ def test_update_check_never_bootstraps_management(checkout, monkeypatch):
     assert not management.state_path().parent.exists() and not management.launcher_path().exists()
 
 
-def test_update_keep_config_check_reaches_backend_without_state_writes(checkout, monkeypatch):
+def test_update_keep_config_check_reaches_backend_without_state_writes(checkout, monkeypatch, current_installation):
     calls = []
     monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: {"source_sync": "skipped"})
     monkeypatch.setattr(update, "perform_update", lambda repo, **kw: calls.append(kw))
@@ -197,7 +205,7 @@ def test_update_keep_config_check_reaches_backend_without_state_writes(checkout,
     assert not management.state_path().parent.exists()
 
 
-def test_update_keep_config_survives_validated_dispatcher_restart(checkout, monkeypatch):
+def test_update_keep_config_survives_validated_dispatcher_restart(checkout, monkeypatch, current_installation):
     with runtime.update_lock(checkout) as lock:
         descriptor = os.dup(lock.fileno())
         monkeypatch.setenv(cli.RESUME_ENV, json.dumps({"fd": descriptor, "repo": str(checkout), "source": {}}))
@@ -213,7 +221,7 @@ def test_update_keep_config_survives_validated_dispatcher_restart(checkout, monk
 
 
 @pytest.mark.parametrize("preview", [False, True])
-def test_update_patch_choice_reaches_backend_after_dispatch(checkout, monkeypatch, preview):
+def test_update_patch_choice_reaches_backend_after_dispatch(checkout, monkeypatch, preview, current_installation):
     calls = []
     monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: {"source_sync": "skipped"})
     def backend(repo, **kw):
@@ -256,7 +264,7 @@ def test_public_install_rejects_patch_without_hermes_before_changes(checkout, mo
     assert not management.state_path().exists() and not (checkout / ".hfp-update.lock").exists()
 
 
-def test_update_reexec_transfers_only_validated_lock(checkout, monkeypatch):
+def test_update_reexec_transfers_only_validated_lock(checkout, monkeypatch, current_installation):
     class Reexec(BaseException):
         pass
     captured = {}
@@ -274,6 +282,24 @@ def test_update_reexec_transfers_only_validated_lock(checkout, monkeypatch):
     assert captured["phase"]["repo"] == str(checkout) and captured["phase"]["source"]["head"] == "fixed-head"
     with runtime.update_lock(checkout):
         pass
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("keep_config", [False, True])
+def test_old_public_update_refuses_before_source_inspection_or_lock(checkout, monkeypatch, preview, keep_config):
+    monkeypatch.setattr(runtime, "read_installation", lambda repo: (repo / ".venv-old", {"format": 1}))
+    def forbidden(*args, **kwargs):
+        pytest.fail("old installation reached source synchronization or update")
+    monkeypatch.setattr(git_update, "inspect", forbidden)
+    monkeypatch.setattr(git_update, "synchronize", forbidden)
+    monkeypatch.setattr(update, "perform_update", forbidden)
+    args = SimpleNamespace(check=preview, no_pull=False, python=None, keep_config=keep_config, patch_hermes=True)
+
+    with pytest.raises(ValueError, match="full HFP reset and clean installation"):
+        cli.update_command(checkout, args, ["update"])
+
+    assert not (checkout / ".hfp-update.lock").exists()
+    assert not management.state_path().exists()
 
 
 @pytest.mark.parametrize("arguments,expected", [(["reset"], ("reset", True, False)),
@@ -372,12 +398,14 @@ def test_sync_pins_same_private_gate_without_changing_provider_settings(checkout
     (hermes / ".env").write_text("PROVIDER_KEY='keep provider value'\n")
     environment = checkout / ".venv-current"
     environment.mkdir()
-    record = {"format": 1, "base_python": "/usr/bin/python3.13", "python_version": "3.13.5",
+    record = {"format": 1, "installation_epoch": runtime.INSTALLATION_EPOCH,
+              "base_python": "/usr/bin/python3.13", "python_version": "3.13.5",
               "extras": ["daemon"], "hermes_home": str(hermes), "hermes_launcher": "/hermes",
               "wheel_sha256": "a" * 64}
     (environment / runtime.RECORD).write_text(json.dumps(record))
     (checkout / ".venv").symlink_to(environment.name)
     management.prepare_installation(checkout, fresh=True)
+    assert management.read_state()["installation_epoch"] == runtime.INSTALLATION_EPOCH
     selected = management.sync_management_environment(checkout)
     saved = json.loads((environment / runtime.RECORD).read_text())
     assert saved["management_file"] == selected

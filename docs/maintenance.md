@@ -30,8 +30,9 @@ reports observations, and `doctor` checks software prerequisites; neither proves
 that a provider accepts its credentials or that a live call has working audio.
 
 Fresh setup uses `python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes`.
-On an rc2 installation, use `python3 setup/cli.py update` once to install the global
-launcher. Source scripts remain available for advanced use. `setup/update.py`
+Older installations must use the [full reset and clean install](#clean-install-boundary),
+including when the global launcher is missing. Source scripts remain available
+for advanced use. `setup/update.py`
 uses the unified update dispatcher; `setup/install_hermes.py` publishes only the
 plugin through Hermes PM and does not restart the gateway.
 The public installer holds the management lock throughout host setup. Run the
@@ -45,6 +46,12 @@ recorded Hermes home are included when their HFP stores/registrations prove
 ownership; remote/custom layouts require separate management.
 
 ## Updating an installation
+
+This procedure applies to installations created after the clean-install boundary.
+The updater rejects older or unrecognized installation records before changing
+services or data, including with `--keep-config`. It does not reset them
+automatically. Complete [the full reset and fresh setup](#clean-install-boundary)
+first; subsequent supported updates retain normal configuration and history.
 
 1. Finish active calls and native phone work. Commit or otherwise preserve local
    source changes. `hfp-mcp update --check` performs read-only source, layout,
@@ -66,8 +73,9 @@ ownership; remote/custom layouts require separate management.
 5. Check `hfp-mcp status`, `hfp-mcp doctor` and the relevant
    [hardware acceptance checks](phone-routing.md#hardware-acceptance).
 
-The venv's `hfp-install.json` records host Python, selected extras, Hermes home and
-launcher, management-state location, source revision and wheel hash. Updates
+The venv's `hfp-install.json` records the clean-install baseline, host Python,
+selected extras, Hermes home and launcher, management-state location, source
+revision and wheel hash. Supported updates
 retain configuration and Gemini selection. They do not run apt or restart
 Bluetooth, and never pip-mutate Hermes's managed environment. A stopped
 installation with its record intact can be repaired even if daemon Python is
@@ -88,7 +96,8 @@ the bundled repair for exact identity in background/reusable-session tasks,
 classic voice and agent follow-up decisions. Caller permissions, feature opt-ins
 and provider prerequisites still apply.
 
-On an existing installation, preview and apply the opt-in as the service user:
+On an installation created after the clean-install boundary, preview and apply
+the opt-in as the service user:
 
 ```bash
 hfp-mcp update --patch-hermes --check
@@ -166,7 +175,8 @@ workflow state and owned native jobs/sessions. The management journal and launch
 remain so `hfp-mcp install` can reinstall. Legacy real-directory `.venv` layouts
 use this explicit reset/fresh-install path; no old data is migrated automatically.
 
-To clear HFP history and runtime state while reusing your setup, run
+Within the current clean-install generation, to clear HFP history and runtime
+state while reusing your setup, run
 `hfp-mcp reset --keep-config --check`, then repeat with `--apply`.
 This keeps the existing daemon/profile environment files byte-for-byte, the
 dedicated HFP configuration directory (routing and credential files), and
@@ -177,11 +187,19 @@ home/Gemini options. Reset clears patch consent even with `--keep-config`, so
 include `--patch-hermes` again when reinstalling if you want the repair.
 An unfinished reset must be retried with the same
 `--keep-config` choice.
+This preservation mode is refused for older installation generations; it cannot
+be used for [the breaking upgrade](#clean-install-boundary).
 
 Uninstall retires future actions and revokes their authority before removing the
 plugin. Its default retained data includes HFP configuration, credentials, caller
-notes and history. Profile HFP environment assignments are retained privately for
-a later explicit reinstall; shared Hermes settings/provider credentials remain.
+notes and history. Profile HFP environment assignments are retained privately;
+shared Hermes settings/provider credentials remain. Retaining this data does not
+qualify any installation for fresh setup: the fresh installer refuses retained
+history, workflow/runtime state and plugin stores even within the current
+installation generation. Use a full reset or `--purge` to clear them before
+fresh setup. To retain only configuration within the current generation, complete
+the guarded `reset --keep-config` flow above before `install --keep-config`;
+the completed reset record and absence of those stores are both required.
 Reinstalling cannot revive retired calls or reports. `--purge` also deletes saved
 HFP data. Neither form removes the source checkout, unrelated native chats/jobs,
 Bluetooth bonds or shared dependencies. Operator backups and root's private host
@@ -222,7 +240,7 @@ Both HFP files belong in the private `~/.config/hfp-mcp/` directory. The
 and `privacy` sections remain supported in the same YAML. The filename change
 does not require converting its contents or moving those sections into `.env`.
 
-Keep optional environment settings commented out with their explanations so they remain easy to configure later. If a key is already active, edit it in place instead of adding a second assignment. Updates preserve existing setting and credential values; the path upgrade below is manual. Installers do not automatically refresh all comments or add every optional example. Copy missing commented options from the current example as needed. Keep private files at mode `0600` and [back them up](#backups) before editing.
+Keep optional environment settings commented out with their explanations so they remain easy to configure later. If a key is already active, edit it in place instead of adding a second assignment. Supported updates after the clean-install boundary preserve existing setting and credential values. Installers do not automatically refresh all comments or add every optional example. Copy missing commented options from the current example as needed. Keep private files at mode `0600` and [back them up](#backups) before editing.
 
 Comment-only edits need no service restart. After changing active values, restart the affected daemon/Hermes gateways when calls and background tasks are idle. Validate routing with `hfp-mcp route validate`, then use `hfp-mcp phone status` and `hfp-mcp doctor` to check readiness.
 
@@ -232,7 +250,9 @@ daemon can leave the gateway rejecting caller bindings with `caller route
 mismatch`. Use `hermes gateway restart` for the appropriate Hermes home/profile
 and let its activity guard finish or refuse active work before retrying calls.
 
-### Configuration paths and migration
+<a id="configuration-paths-and-migration"></a>
+
+### Clean-install boundary
 
 The standard layout is:
 
@@ -242,69 +262,53 @@ The standard layout is:
   routing.yaml  # Caller routes, policies and other supported YAML settings
 ```
 
-**This is a breaking path change.** The runtime uses the new defaults only.
-Install/update does not move old files, rewrite old service paths or fall back to
-the former defaults. Explicit `HFP_MCP_ENV_FILE` and `HFP_MCP_CONFIG` overrides
-remain supported for custom locations.
+**This breaking change requires a full reset and clean installation.** The
+updater checks the installation's clean-install marker and refuses older or
+missing markers, including with `--keep-config`, before changing services or
+HFP data. Renaming files, copying old databases, or reinstalling only the plugin
+does not satisfy this requirement. There is no runtime legacy fallback or
+automatic migration.
 
-Before upgrading an installation using the old layout:
+Run these commands as the service user from the updated source checkout. Finish
+calls and native phone work first; the normal activity and ownership guards
+still apply. Preview the deletion before applying it:
 
-1. Back up the old environment and routing files, the HFP user service, and each
-   affected Hermes profile's `.env`; see [backups](#backups). Wait until calls
-   and background work are idle. Stop each affected gateway through its normal
-   Hermes activity guard, then stop the HFP daemon. For the default home:
+```bash
+python3 setup/cli.py reset --hermes-home ~/.hermes --check
+python3 setup/cli.py reset --hermes-home ~/.hermes --apply
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --check
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes
+```
 
-   ```bash
-   hermes gateway stop
-   systemctl --user stop hfp-mcp.service
-   ```
+Use the actual Hermes home and launcher for your installation. Do **not** add
+`--keep-config` to this reset or install. `hfp-mcp uninstall --check --purge`, followed by
+`hfp-mcp uninstall --apply --purge`, is the alternative full-removal path before fresh
+setup. A default uninstall retains saved data and does not clear this boundary.
 
-2. Move the two files. Check that the destination files do not already contain
-   another configuration; the commands below do not overwrite them.
+Full cleanup deletes active HFP configuration, credentials, caller notes,
+call/transcript and conversation history, workflow state, owned native phone
+jobs/sessions, plugin files and daemon environments. Guarded cleanup recognizes
+the former HFP default paths only to remove their owned files safely; ordinary
+runtime configuration does not read them. Unknown ownership, active work or
+unsupported shared/custom paths require review rather than unguarded deletion.
 
-   ```bash
-   install -d -m 700 ~/.config/hfp-mcp
-   mv -n -- ~/.config/hfp-mcp.env ~/.config/hfp-mcp/.env
-   mv -n -- ~/.config/hfp-mcp/config.yaml ~/.config/hfp-mcp/routing.yaml
-   chmod 600 ~/.config/hfp-mcp/.env ~/.config/hfp-mcp/routing.yaml
-   ```
+Unrelated Hermes chats, profiles, provider settings and jobs remain, as do
+Bluetooth bonds and shared system packages. The recovery launcher and management
+journal remain for reinstall. Operator and host backups have separate retention;
+no backup settings or history are restored automatically.
 
-3. In the moved daemon `.env` and each affected Hermes profile's `.env`, set
-   `HFP_MCP_CONFIG` to the same absolute `routing.yaml` path. Update any explicit
-   `HFP_MCP_ENV_FILE` selection to the moved `.env`. Keep all other credentials,
-   caller routes and profile settings.
-4. In `~/.config/systemd/user/hfp-mcp.service`, change the environment-file line
-   to `EnvironmentFile=-%h/.config/hfp-mcp/.env`, preserving the rest of the unit.
-   From the recorded HFP source checkout, pull the new source with
-   `git pull --ff-only` before running the preview: `update --check` does not
-   fetch, and the old source still expects the old paths. Reload the unit and
-   update the matched HFP components. The temporary exports
-   below let the previously installed code find the moved files during the
-   transition; the new defaults do not need them after the update.
+After installing, select/enroll the handset as needed, configure Gemini and the
+API/binding credentials, and create caller routes again using
+[Installation](install.md). Empty starter routes grant no incoming access.
+Reset clears patch consent: add `--patch-hermes` to both fresh install commands
+if you want the optional verified Hermes identity repair. Classic voice still
+needs its speech/provider prerequisites.
 
-   ```bash
-   systemctl --user daemon-reload
-   export HFP_MCP_ENV_FILE="$HOME/.config/hfp-mcp/.env"
-   export HFP_MCP_CONFIG="$HOME/.config/hfp-mcp/routing.yaml"
-   hfp-mcp update --keep-config --check
-   hfp-mcp update --keep-config
-   unset HFP_MCP_ENV_FILE HFP_MCP_CONFIG
-   ```
-
-   `--keep-config` requires already-consistent existing files; it preserves those
-   files and does not perform this migration.
-5. Start each previously running Hermes gateway with its appropriate home/profile
-   and start the daemon. For the default home:
-
-   ```bash
-   hermes gateway start
-   systemctl --user start hfp-mcp.service
-   hfp-mcp route validate
-   hfp-mcp doctor
-   ```
-
-The selected Hermes home's own `config.yaml` keeps its name. Only the HFP routing
-file is renamed; the YAML schema and shared Hermes settings are unchanged.
+New installation records mark this clean baseline. Later updates preserve
+configuration and data normally, and the supported `--keep-config` maintenance
+flows remain available within that installation generation. They cannot retain
+older configuration or history across this boundary. The selected Hermes home's
+own `config.yaml` keeps its name; `routing.yaml` is the HFP file.
 
 ## Branches and package versions
 
@@ -345,11 +349,11 @@ Public note replacements require `expected_revision` from the preceding read;
 stale revisions cause a conflict and omitted revisions fail validation. Existing
 notes and transcripts are preserved by the automatic database additions.
 
-The Gemini demo updates add callback revisions, durable schedule operations,
+Within the current clean-install generation, the Gemini demo updates add callback revisions, durable schedule operations,
 reminder-creation claims and trusted call-source attribution through additive
 SQLite migrations. Upgrade daemon and participating Hermes environments from the
 same tested distribution, then restart both services after calls and continued
-tasks settle. For a new-layout installation, run the updater from that same
+tasks settle. For a supported installation, run the updater from that same
 revision; it builds the wheel and reapplies the matching plugin through PM.
 Hermes PM owns its environment; do not mutate it with pip. Confirm module hashes,
 new authenticated capabilities and migrated columns after restart; a matching
@@ -375,7 +379,7 @@ Before removing data, retain the files you need:
 
 Copy databases after calls and the services using them have stopped. A plugin/config backup is not a full Hermes backup; preserve other Hermes data through your normal backup process.
 
-Conversation continuity is opt-in per route (`continuity: true`). Upgrading does
+Conversation continuity is opt-in per route (`continuity: true`). Later supported updates do
 not import old test-call transcripts. To disable it, set the route flag to false
 and restart the daemon after the call ends; stored conversations remain available
 if it is re-enabled. The additive database changes do not require deleting the
@@ -427,7 +431,8 @@ Shared dependencies and user lingering may also be used by Hermes or other servi
 
 The Bluetooth installer validates prerequisites before changing packages or host
 configuration. Run `sudo bash setup/install.sh --check` in a fresh checkout to
-repeat that validation; for an existing new-layout environment, use
+repeat that validation; for an installation created after the clean-install
+boundary, use
 `hfp-mcp update --check`.
 A real install first prints a snapshot under `/var/lib/hfp-mcp/backups/`. Each
 snapshot is private to root and includes `manifest.json` plus numbered file copies.
@@ -460,6 +465,11 @@ release and portable-install checks verify it is present and readable. Set
 and background tasks have settled. Incoming calls continue to wait for the caller.
 
 ## Native phone workflow upgrade
+
+The [clean-install boundary](#clean-install-boundary) takes precedence for older
+installations: clear their HFP data rather than carrying the stores below across
+it. This section describes linked-store maintenance within a supported
+installation generation.
 
 Phone scheduling now belongs to native Hermes cron. See [the lifecycle and upgrade guide](hermes-call-workflows.md) before restarting: preserve linked workflow, call, native session, cron and script stores together. Legacy pending daemon callbacks are held for review, and terminal history is retained.
 

@@ -256,7 +256,7 @@ def test_preserving_host_preflight_requires_shared_management_pin(monkeypatch, t
     monkeypatch.setattr(module.pwd, 'getpwnam', lambda _: SimpleNamespace(pw_uid=1000, pw_dir=str(tmp_path)))
     monkeypatch.setattr(module.Path, 'is_dir', lambda _: True)
     monkeypatch.setattr(module.shutil, 'which', lambda _: '/bin/true')
-    monkeypatch.setattr(module, 'validate_fresh', lambda _: None)
+    monkeypatch.setattr(module, 'validate_fresh', lambda *a, **kw: None)
     monkeypatch.setattr(module, 'config_paths', lambda _: [])
     monkeypatch.setattr(module.os, 'getuid', lambda: 0)
     selected = str(tmp_path / 'management/state.json')

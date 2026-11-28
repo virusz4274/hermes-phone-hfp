@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -29,6 +30,7 @@ MIN_PYTHON = (3, 11)
 MAX_PYTHON = (3, 13)
 PYTHON_RANGE = f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}–{MAX_PYTHON[0]}.{MAX_PYTHON[1]}"
 RECORD = "hfp-install.json"
+INSTALLATION_EPOCH = 1
 DAEMON_UNIT = "hfp-mcp.service"
 GATEWAY_UNIT = "hermes-gateway.service"
 
@@ -94,7 +96,40 @@ def validate_home(home, launcher):
     return str(home), str(Path(executable).absolute())
 
 
-def validate_fresh(repo):
+def require_current_installation(record):
+    """An update cannot carry data across the clean-install boundary."""
+    if (type(record.get("installation_epoch")) is not int
+            or record["installation_epoch"] != INSTALLATION_EPOCH):
+        raise ValueError(
+            "This breaking change requires a full HFP reset and clean installation. "
+            "Run hfp-mcp reset --check, then reset --apply without --keep-config, "
+            "and install again. Uninstall --apply --purge is also supported. "
+            "No configuration or data was migrated."
+        )
+
+
+def _fresh_path(path):
+    path = Path(path).expanduser().absolute()
+    if ".." in path.parts or any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("Fresh installation paths must not contain symlinks or traversal")
+    return path
+
+
+def has_hfp_settings(path):
+    """Read only known HFP-owned assignments, not unrelated HFP-prefixed keys."""
+    path = _fresh_path(path)
+    if not path.exists():
+        return False
+    return bool(re.search(
+        r"(?m)^\s*(?:export\s+)?HFP_(?:(?:MCP|HERMES|GEMINI|PHONE|GUEST|AT|ADAPTER|PAIRING)_"
+        r"[A-Za-z_0-9]+|FULL_TRANSCRIPTS|RETENTION_DAYS|DEFAULT_REGION|ADMIN_APPROVAL_MODE|PLAYBACK_ROOTS)\s*=",
+        path.read_text(),
+    ))
+
+
+def validate_fresh(repo, *, user_home=None, hermes_home=None, keep_config=False, management_file=None,
+                   runtime_dir=None):
+    """Require empty HFP storage; a current-epoch reset may retain configuration."""
     alias = repo / ".venv"
     if alias.exists() or alias.is_symlink():
         raise ValueError(
@@ -103,6 +138,86 @@ def validate_fresh(repo):
             "for legacy installs. setup/reset.py --check previews an explicit destructive reset; "
             "--apply discards HFP configuration and data before a fresh installation."
         )
+    selected_user = user_home is not None
+    user_home = _fresh_path(Path.home() if user_home is None else user_home)
+    state_root = _fresh_path(user_home / ".local/state" if selected_user else
+                             os.environ.get("XDG_STATE_HOME", user_home / ".local/state"))
+    config = _fresh_path(user_home / ".config/hfp-mcp")
+    state = _fresh_path(state_root / "hfp-mcp")
+    if keep_config:
+        receipt = _fresh_path(management_file or os.environ.get("HFP_MCP_MANAGEMENT_FILE")
+                              or state_root / "hfp-mcp-management/state.json")
+        try:
+            info = receipt.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != user_home.stat().st_uid
+                    or info.st_mode & 0o077):
+                raise ValueError
+            saved = json.loads(receipt.read_text())
+            require_current_installation(saved)
+            completed = saved.get("last_operation") or {}
+            selected_home = str(_fresh_path(hermes_home)) if hermes_home is not None else None
+            if (saved.get("format") != 1 or saved.get("repo") != str(Path(repo).absolute())
+                    or saved.get("hermes_home") != selected_home
+                    or saved.get("mode") not in {"not-installed", "uninstalled"}
+                    or saved.get("admissions_closed") is not True or saved.get("operation")
+                    or completed.get("action") not in {"reset", "uninstall"}
+                    or completed.get("complete") is not True):
+                raise ValueError
+        except (OSError, ValueError, TypeError, AttributeError):
+            raise ValueError(
+                "--keep-config cannot cross the clean-install boundary; a completed reset "
+                "of a current installation is required. Run a full reset without --keep-config first."
+            ) from None
+
+    def residual(path, *, allowed=(), empty_ok=True):
+        path = _fresh_path(path)
+        if not path.exists():
+            return
+        if path.is_dir():
+            children = list(path.iterdir())
+            for child in children:
+                _fresh_path(child)
+            if (empty_ok or children) and not any(p.name not in allowed or not p.is_file() for p in children):
+                return
+        raise ValueError(
+            "HFP configuration or data remains; run a full reset or uninstall --purge "
+            "before a clean installation. No files were changed."
+        )
+
+    # Former paths are checked only to prevent accidentally retaining old data.
+    residual(user_home / ".config/hfp-mcp.env")
+    if keep_config:
+        if config.exists() and not config.is_dir():
+            raise ValueError("The HFP configuration directory must be a directory")
+        residual(state, allowed=("control.token",))
+    else:
+        residual(config)
+        residual(state)
+    runtime_root = _fresh_path(runtime_dir or (f"/run/user/{user_home.stat().st_uid}" if selected_user else
+                               os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{user_home.stat().st_uid}")))
+    residual(runtime_root / "hfp-mcp")
+    selected_home = hermes_home or os.environ.get("HERMES_HOME") or user_home / ".hermes"
+    selected_home = _fresh_path(selected_home)
+    homes = [selected_home]
+    profiles = _fresh_path(selected_home / "profiles")
+    if profiles.exists():
+        homes.extend(_fresh_path(p) for p in profiles.iterdir() if not p.name.startswith(".") and p.is_dir())
+    for home in homes:
+        for relative in ("hfp-phone", "hfp-phone-backups", "plugins/hfp-phone", "plugins/hfp-call-awareness",
+                         "skills/communications/phone-call-operations"):
+            residual(home / relative, empty_ok=False)
+        plugins = _fresh_path(home / "plugins")
+        if plugins.exists():
+            for path in plugins.glob("hfp-phone.backup-*"):
+                residual(path, empty_ok=False)
+        scripts = _fresh_path(home / "scripts")
+        if scripts.exists():
+            for pattern in ("hfp-phone-*.py", "hfp-reminder-*.py"):
+                for path in scripts.glob(pattern):
+                    residual(path)
+        env = _fresh_path(home / ".env")
+        if not keep_config and has_hfp_settings(env):
+            raise ValueError("HFP profile configuration remains; complete a full reset before installing")
 
 
 def read_installation(repo):
@@ -230,7 +345,7 @@ def wheel_identity(wheel):
 def environment_record(info, extras, home, launcher, wheel):
     identity = wheel_identity(wheel)
     return {
-        "format": 1, **info, "extras": extras,
+        "format": 1, **info, "installation_epoch": INSTALLATION_EPOCH, "extras": extras,
         "hermes_home": home, "hermes_launcher": launcher,
         "package_version": identity["version"], "build_identity": identity,
         "git_commit": identity.get("commit"), "git_dirty": identity.get("dirty"),
@@ -439,6 +554,7 @@ def main():
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--python", default="/usr/bin/python3")
     parser.add_argument("--with-gemini", action="store_true")
+    parser.add_argument("--keep-config", action="store_true")
     parser.add_argument("--hermes-home", type=Path)
     parser.add_argument("--hermes", default="hermes")
     parser.add_argument("--environment", type=Path)
@@ -454,7 +570,7 @@ def main():
             activate(repo, args.environment.absolute())
         else:
             with update_lock(repo, borrowed_fd=0 if args.lock_stdin else None):
-                validate_fresh(repo)
+                validate_fresh(repo, hermes_home=args.hermes_home, keep_config=args.keep_config)
                 info = probe_python(args.python, native=True)
                 home, launcher = validate_home(args.hermes_home, args.hermes)
                 extras = ["daemon"] + (["gemini-live"] if args.with_gemini else [])

@@ -25,7 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from setup import runtime
-from setup.config_paths import canonical_environment_path, canonical_routing_path, environment_path
+from setup.config_paths import canonical_environment_path, canonical_routing_path
 from setup.install_hermes import managed_script_command
 
 PLUGIN_NAMES = {"hfp-phone", "hfp-call-awareness"}
@@ -213,6 +213,33 @@ def _state_children(plan):
                 plan["paths"][-1]["state_child"] = True
 
 
+def _cleanup_file(current, former):
+    """Recognize former names only for guarded ownership cleanup, never runtime use."""
+    for path in (current, former):
+        safe_path(path)
+        if path.exists() and not path.is_file():
+            raise ValueError("HFP cleanup configuration must be a regular file")
+    if current.exists() and former.exists() and current.read_bytes() != former.read_bytes():
+        raise ValueError("Conflicting current and former HFP files require ownership review before cleanup")
+    return current if current.exists() or not former.exists() else former
+
+
+def _require_current_preservation(repo):
+    """An old installation cannot carry its configuration across the clean boundary."""
+    try:
+        _, record = runtime.read_installation(repo)
+    except ValueError:
+        from setup import management
+        record = management.read_state() or {}
+        pending = record.get("operation") or {}
+        operation_id = pending.get("id")
+        if (record.get("repo") != str(repo) or pending.get("action") != "reset"
+                or pending.get("keep_config") is not True or not isinstance(operation_id, str)
+                or not operation_id or any(character.isspace() for character in operation_id)):
+            raise ValueError("The clean-install boundary requires a full reset without --keep-config") from None
+    runtime.require_current_installation(record)
+
+
 def discover(repo, home, *, keep_config=False):
     repo = safe_path(repo)
     home = safe_path(home) if home is not None else None
@@ -220,6 +247,8 @@ def discover(repo, home, *, keep_config=False):
         raise ValueError("Run reset from the HFP source checkout")
     if home is not None and not (home / "config.yaml").is_file():
         raise ValueError("Choose an existing Hermes home with --hermes-home")
+    if keep_config:
+        _require_current_preservation(repo)
     config_root = Path.home() / ".config"
     state_root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     runtime_root = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
@@ -231,14 +260,31 @@ def discover(repo, home, *, keep_config=False):
         homes += [p for p in sorted((home / "profiles").iterdir()) if not p.name.startswith(".")
                   and ((p / "hfp-phone").exists() or any((p / "plugins" / name).exists() for name in PLUGIN_NAMES)
                        or any((p / "plugins").glob("hfp-phone.backup-*")))]
-    expected_config = canonical_routing_path()
-    service_env = environment_path()
-    if service_env != canonical_environment_path():
+    former_env = config_root / "hfp-mcp.env"
+    former_config = config_root / "hfp-mcp/config.yaml"
+    current_env, current_config = canonical_environment_path(), canonical_routing_path()
+    service_env = _cleanup_file(current_env, former_env)
+    expected_config = _cleanup_file(current_config, former_config)
+    standard_envs, standard_configs = {current_env, former_env}, {current_config, former_config}
+    if former_env.exists() and not env_values(former_env) and any(
+            line.strip() and not line.lstrip().startswith("#") for line in former_env.read_text().splitlines()):
+        raise ValueError("Cannot prove ownership of the former HFP environment; review it before cleanup")
+    if os.environ.get("HFP_MCP_ENV_FILE"):
+        service_env = Path(os.environ["HFP_MCP_ENV_FILE"]).expanduser()
+    if service_env not in standard_envs:
         raise ValueError("Custom HFP_MCP_ENV_FILE requires manual ownership review; reset supports the standard layout")
     daemon_values = env_values(service_env)
-    for selected in (daemon_values.get("HFP_MCP_CONFIG"), os.environ.get("HFP_MCP_CONFIG")):
-        if selected and Path(selected).expanduser() != expected_config:
-            raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports the standard routing layout")
+    selected_configs = [Path(value).expanduser() for value in (
+        daemon_values.get("HFP_MCP_CONFIG"), os.environ.get("HFP_MCP_CONFIG")) if value]
+    if any(path not in standard_configs for path in selected_configs):
+        raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports the standard routing layout")
+    if len(set(selected_configs)) > 1:
+        raise ValueError("Conflicting daemon and Hermes routing selections require review before cleanup")
+    if selected_configs:
+        expected_config = selected_configs[0]
+    if keep_config and (service_env != current_env or expected_config != current_config
+                        or former_env.exists() or former_config.exists()):
+        raise ValueError("Former HFP configuration requires a full reset without --keep-config")
     configured_states = [daemon_values, os.environ]
     for profile in homes:
         safe_path(profile)
@@ -249,8 +295,10 @@ def discover(repo, home, *, keep_config=False):
         values = env_values(env_file)
         configured_states.append(values)
         for selected in (values.get("HFP_MCP_CONFIG"), daemon_values.get("HFP_MCP_CONFIG"), os.environ.get("HFP_MCP_CONFIG")):
-            if selected and Path(selected).expanduser() != expected_config:
+            if selected and Path(selected).expanduser() not in standard_configs:
                 raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports the standard routing layout")
+            if selected and Path(selected).expanduser() != expected_config:
+                raise ValueError("Conflicting daemon and Hermes routing selections require review before cleanup")
         plan["env_files"].append({"path": str(env_file), "identity": identity(env_file)})
         for relative in ("hfp-phone", "hfp-phone-backups"):
             add_path(plan, profile / relative)
@@ -284,7 +332,7 @@ def discover(repo, home, *, keep_config=False):
         _state_children(plan)
         add_path(plan, runtime_root / "hfp-mcp")
     else:
-        for path in (config_root / "hfp-mcp", state_root / "hfp-mcp", runtime_root / "hfp-mcp"):
+        for path in (config_root / "hfp-mcp", former_env, state_root / "hfp-mcp", runtime_root / "hfp-mcp"):
             add_path(plan, path)
     unit = config_root / "systemd/user/hfp-mcp.service"
     plan["unit"] = str(unit)

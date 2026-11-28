@@ -26,6 +26,11 @@ def write(path, data):
     return path
 
 
+def snapshot(root):
+    return {str(path.relative_to(root)): (path.readlink() if path.is_symlink() else path.read_bytes())
+            for path in root.rglob("*") if path.is_symlink() or path.is_file()}
+
+
 @pytest.fixture
 def deployment(tmp_path, monkeypatch):
     user, repo, host_root = tmp_path / "user", tmp_path / "repo", tmp_path / "host"
@@ -86,13 +91,15 @@ def deployment(tmp_path, monkeypatch):
     environment = repo / ".venv-current"
     (environment / "bin").mkdir(parents=True)
     (environment / "bin/python").symlink_to(sys.executable)
-    record = {"format": 1, "base_python": sys.executable, "python_version": "3.13.5", "extras": ["daemon"],
+    record = {"format": 1, "installation_epoch": runtime.INSTALLATION_EPOCH,
+              "base_python": sys.executable, "python_version": "3.13.5", "extras": ["daemon"],
               "wheel_sha256": "a" * 64, "hermes_home": str(home), "hermes_launcher": "hermes"}
     write(environment / runtime.RECORD, json.dumps(record))
     (repo / ".venv").symlink_to(environment.name)
     unit = write(user / ".config/systemd/user/hfp-mcp.service",
                  f"[Service]\nExecStart={repo}/.venv/bin/hfp-mcp-server\n")
-    state = {"format": 1, "mode": "enabled", "admissions_closed": False, "repo": str(repo),
+    state = {"format": 1, "installation_epoch": runtime.INSTALLATION_EPOCH,
+             "mode": "enabled", "admissions_closed": False, "repo": str(repo),
              "hermes_home": str(home), "hermes_launcher": "hermes", "operation": None, "paused_profiles": []}
     management.write_state(state)
     management.publish_launcher(repo)
@@ -315,6 +322,54 @@ def test_reset_keep_config_wipes_owned_data_and_keeps_settings_exactly(deploymen
     assert not (site.home / "plugins/hfp-phone").exists()
     assert not (site.host / host_lifecycle.FILES["wireplumber05"]).exists()
     assert management.read_state()["mode"] == "not-installed"
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_old_epoch_keep_config_reset_refuses_before_any_lifecycle_change(deployment, check):
+    site = deployment
+    environment, record = runtime.read_installation(site.repo)
+    record.pop("installation_epoch")
+    (environment / runtime.RECORD).write_text(json.dumps(record))
+    state = management.read_state()
+    state.pop("installation_epoch")
+    management.write_state(state)
+    before = snapshot(site.user), snapshot(site.repo), management.state_path().read_bytes(), list(site.events)
+
+    with pytest.raises(ValueError, match="clean.install|full reset"):
+        lifecycle.perform(site.repo, "reset", check=check, keep_config=True)
+
+    assert (snapshot(site.user), snapshot(site.repo), management.state_path().read_bytes(), site.events) == before
+
+
+@pytest.mark.parametrize("purge", [False, True])
+def test_old_layout_uninstall_keeps_data_only_without_explicit_purge(deployment, purge):
+    site = deployment
+    environment, record = runtime.read_installation(site.repo)
+    record.pop("installation_epoch")
+    (environment / runtime.RECORD).write_text(json.dumps(record))
+    state = management.read_state()
+    state.pop("installation_epoch")
+    management.write_state(state)
+    routing = site.user / ".config/hfp-mcp/config.yaml"
+    (site.user / ".config/hfp-mcp/routing.yaml").rename(routing)
+    daemon = site.user / ".config/hfp-mcp.env"
+    (routing.parent / ".env").rename(daemon)
+    daemon.write_text(f'HFP_MCP_CONFIG="{routing}"\nHFP_MCP_BEARER_TOKEN=retain-control\n')
+    with (site.home / ".env").open("a") as stream:
+        stream.write(f'HFP_MCP_CONFIG="{routing}"\n')
+    settings = {p: p.read_bytes() for p in (daemon, routing)}
+
+    lifecycle.perform(site.repo, "uninstall", purge=purge)
+
+    assert not (site.repo / ".venv").exists()
+    assert site.jobs() == [{"id": "unrelated-job", "script": "unrelated.py", "no_agent": True, "state": "scheduled"}]
+    if purge:
+        assert not daemon.exists() and not routing.exists() and not site.calls.exists()
+    else:
+        assert {p: p.read_bytes() for p in (daemon, routing)} == settings
+        assert site.calls.exists()
+    assert (site.home / "plugins/unrelated/plugin.yaml").exists()
+    assert "PROVIDER_KEY=keep-provider" in (site.home / ".env").read_text()
 
 
 @pytest.mark.parametrize("original_keep", [False, True])

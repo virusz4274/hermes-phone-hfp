@@ -15,6 +15,15 @@ spec = importlib.util.spec_from_file_location(
 )
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
+REAL_PUBLISH_PLUGIN = installer.publish_plugin
+
+
+def mark_current(home):
+    path = home / "plugins/.install-metadata.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hfp-phone": {
+        "installer": "hfp-mcp", "installation_epoch": installer.INSTALLATION_EPOCH,
+    }}))
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +61,7 @@ def isolated_pm(monkeypatch):
         if destination.exists():
             shutil.rmtree(destination)
         shutil.move(str(staged), str(destination))
+        mark_current(home)
 
     def select(home, plugins):
         path = home / "config.yaml"
@@ -106,6 +116,7 @@ def test_install_requires_existing_profile_and_preserves_settings_and_backup(
         old = home / "plugins" / name
         old.mkdir(parents=True)
         (old / "plugin.yaml").write_text("name: " + name)
+    mark_current(home)
     installer.install_plugin(home, source)
     current = yaml.safe_load((home / "config.yaml").read_text())
     assert current["model"] == previous["model"]
@@ -120,10 +131,10 @@ def test_install_requires_existing_profile_and_preserves_settings_and_backup(
     assert yaml.safe_load((backups[0] / "config.yaml").read_text()) == previous
     assert (backups[0] / "hfp-call-awareness/plugin.yaml").is_file()
     assert (backups[0] / "hfp-phone.backup-123/plugin.yaml").is_file()
-    assert [p.name for p in (home / "plugins").iterdir()] == ["hfp-phone"]
+    assert [p.name for p in (home / "plugins").iterdir() if p.is_dir()] == ["hfp-phone"]
 
 
-def test_clean_install_and_reinstall_have_one_plugin_and_keep_caller_data(
+def test_current_epoch_reinstall_has_one_plugin_and_keeps_caller_data(
     tmp_path, source
 ):
     home = tmp_path / "profile"
@@ -132,12 +143,13 @@ def test_clean_install_and_reinstall_have_one_plugin_and_keep_caller_data(
     notes = home / "hfp-phone" / "callers.sqlite3"
     notes.parent.mkdir()
     notes.write_bytes(b"caller data")
+    mark_current(home)
     for _ in range(2):
         installer.install_plugin(home, source)
         config = yaml.safe_load((home / "config.yaml").read_text())
         assert config["plugins"]["enabled"] == ["hfp-phone"]
         assert "hfp-call-awareness" not in str(config)
-        assert [p.name for p in (home / "plugins").iterdir()] == ["hfp-phone"]
+        assert [p.name for p in (home / "plugins").iterdir() if p.is_dir()] == ["hfp-phone"]
         assert notes.read_bytes() == b"caller data"
         assert (home / "config.yaml").stat().st_mode & 0o077 == 0
 
@@ -151,6 +163,7 @@ def test_dependency_failure_preserves_original_plugin_and_configuration(
     (old / "__init__.py").write_text("original")
     config = home / "config.yaml"
     config.write_text("model: existing\n")
+    mark_current(home)
 
     def fail_publish(*args):
         raise RuntimeError("simulated dependency conflict")
@@ -160,6 +173,109 @@ def test_dependency_failure_preserves_original_plugin_and_configuration(
         installer.install_plugin(home, source)
     assert (old / "__init__.py").read_text() == "original"
     assert config.read_text() == "model: existing\n"
+
+
+@pytest.mark.parametrize("epoch", [None, 0, 2, True, "1"])
+@pytest.mark.parametrize("owned", ["hfp-phone/callers.sqlite3", "plugins/hfp-phone/__init__.py",
+                                   "hfp-phone-backups/old/config.yaml", "scripts/hfp-reminder-old.py"])
+def test_old_plugin_epoch_refuses_before_changing_data_or_publishing(tmp_path, source, monkeypatch, epoch, owned):
+    home = tmp_path / "profile"
+    path = home / owned
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"existing caller data or plugin")
+    (home / "config.yaml").write_text("model: preserve\n")
+    if epoch is not None:
+        metadata = home / "plugins/.install-metadata.json"
+        metadata.parent.mkdir(parents=True, exist_ok=True)
+        metadata.write_text(json.dumps({"hfp-phone": {"installer": "hfp-mcp", "installation_epoch": epoch}}))
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    before_paths = set(home.rglob("*"))
+    monkeypatch.setattr(installer, "stage_plugin", lambda *a, **kw: pytest.fail("old data must be refused before staging"))
+
+    with pytest.raises(ValueError, match="clean installation"):
+        installer.install_plugin(home, source)
+
+    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    assert set(home.rglob("*")) == before_paths
+
+
+def test_plugin_only_preserved_profile_settings_cannot_cross_boundary(tmp_path, source):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    env = home / ".env"
+    env.write_text("API_SERVER_KEY=shared\nHFP_GEMINI_API_KEY=retained\n")
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+    with pytest.raises(ValueError, match="clean installation"):
+        installer.install_plugin(home, source)
+
+    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    assert not (home / "plugins").exists()
+
+
+def test_prepared_current_daemon_can_publish_after_pinning_management_settings(tmp_path, source):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    env = home / ".env"
+    env.write_text("API_SERVER_KEY=shared\nHFP_MCP_MANAGEMENT_FILE=/private/management.json\n")
+    expected = installer.validate_source(source.parent, None)
+    record = tmp_path / "daemon-record.json"
+    record.write_text(json.dumps({"installation_epoch": installer.INSTALLATION_EPOCH,
+                                  "hermes_home": str(home), "build_identity": expected}))
+
+    installer.install_plugin(home, source, daemon_record=record)
+
+    assert (home / "plugins/hfp-phone/plugin.yaml").is_file()
+    assert env.read_text() == "API_SERVER_KEY=shared\nHFP_MCP_MANAGEMENT_FILE=/private/management.json\n"
+
+
+def test_old_prepared_daemon_cannot_authorize_plugin_publication(tmp_path, source):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    record = tmp_path / "old-daemon-record.json"
+    record.write_text(json.dumps({"build_identity": installer.validate_source(source.parent, None)}))
+
+    with pytest.raises(ValueError, match="clean installation"):
+        installer.install_plugin(home, source, daemon_record=record)
+
+    assert not (home / "hfp-phone-backups").exists()
+    assert not (home / "plugins").exists()
+
+
+def test_prepared_daemon_cannot_authorize_another_homes_preserved_settings(tmp_path, source):
+    home = tmp_path / "profile"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: preserve\n")
+    (home / ".env").write_text("HFP_GEMINI_API_KEY=old\n")
+    record = tmp_path / "other-daemon-record.json"
+    record.write_text(json.dumps({"installation_epoch": installer.INSTALLATION_EPOCH,
+                                  "hermes_home": str(tmp_path / "other-profile"),
+                                  "build_identity": installer.validate_source(source.parent, None)}))
+    before = {p: p.read_bytes() for p in home.iterdir() if p.is_file()}
+
+    with pytest.raises(ValueError, match="different Hermes home"):
+        installer.install_plugin(home, source, daemon_record=record)
+
+    assert {p: p.read_bytes() for p in home.iterdir() if p.is_file()} == before
+    assert not (home / "plugins").exists()
+
+
+def test_pm_publication_includes_clean_install_receipt(tmp_path, monkeypatch):
+    observed = []
+    monkeypatch.setitem(sys.modules, "pm", SimpleNamespace(sync_venv=lambda **kwargs: observed.append(kwargs)))
+    monkeypatch.setitem(sys.modules, "pm.plugin_inputs", SimpleNamespace(StagedUpdate=lambda data: data))
+    monkeypatch.setitem(sys.modules, "pm.store", SimpleNamespace(tree_digest=lambda path: "digest"))
+    staged = tmp_path / "staged"
+    staged.mkdir()
+
+    REAL_PUBLISH_PLUGIN(tmp_path / "home", staged)
+
+    receipt = observed[0]["plugins"]["new_metadata"]["hfp-phone"]
+    assert receipt["installer"] == "hfp-mcp"
+    assert receipt["installation_epoch"] == installer.INSTALLATION_EPOCH
 
 
 def test_launcher_uses_the_published_managed_bootstrap(tmp_path, monkeypatch):
@@ -460,7 +576,8 @@ def test_daemon_record_mismatch_refuses_before_backup_or_publication(tmp_path, s
     (home / "config.yaml").write_text("model: preserve\n")
     expected = installer.validate_source(source.parent, None)
     record = tmp_path / "daemon-record.json"
-    record.write_text(json.dumps({"build_identity": {**expected, "version": "0.1.2.dev999+different"}}))
+    record.write_text(json.dumps({"installation_epoch": installer.INSTALLATION_EPOCH, "hermes_home": str(home),
+                                  "build_identity": {**expected, "version": "0.1.2.dev999+different"}}))
     with pytest.raises(ValueError, match="differs from the prepared daemon"):
         installer.install_plugin(home, source, daemon_record=record)
     assert (home / "config.yaml").read_text() == "model: preserve\n"
@@ -488,7 +605,8 @@ def test_source_edit_after_staging_refuses_publication(tmp_path, source, monkeyp
 def test_daemon_record_format_requires_integer_not_boolean(tmp_path, source):
     expected = installer.validate_source(source.parent, None)
     record = tmp_path / "invalid-record.json"
-    record.write_text(json.dumps({"build_identity": {**expected, "format": True}}))
+    record.write_text(json.dumps({"installation_epoch": installer.INSTALLATION_EPOCH,
+                                  "build_identity": {**expected, "format": True}}))
     with pytest.raises(ValueError, match="identity is missing or invalid"):
         installer.daemon_identity(source.parent, record)
 

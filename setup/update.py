@@ -33,6 +33,7 @@ def hermes_running(record):
 
 def preflight(repo, requested_python=None, *, check_runtime=False):
     previous, record = runtime.read_installation(repo)
+    runtime.require_current_installation(record)
     if check_runtime and not (previous / "bin/python").is_file():
         raise ValueError("Broken daemon venv: Python is missing; follow the clean-reinstall instructions")
     info = runtime.probe_python(requested_python or record["base_python"], native=True)
@@ -127,6 +128,9 @@ def patch_plan(record, enabled):
 
 
 def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None, keep_config=False, patch_hermes=False):
+    # Refuse the boundary before even creating an update lock; preflight repeats
+    # this under custody in case the selected installation changed meanwhile.
+    runtime.require_current_installation(runtime.read_installation(repo)[1])
     if check:
         previous, record, info = preflight(repo, python, check_runtime=True)
         validate_preservation(record, keep_config)

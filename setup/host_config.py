@@ -88,7 +88,8 @@ def preflight(repo: Path, user: str, python="/usr/bin/python3", *, keep_config=F
     for name in required:
         if not (repo / name).is_file():
             raise ValueError(f"Incomplete checkout: missing {name}")
-    validate_fresh(repo)
+    validate_fresh(repo, user_home=Path(account.pw_dir), hermes_home=hermes_home,
+                   keep_config=keep_config, management_file=os.environ.get("HFP_MCP_MANAGEMENT_FILE"))
     paths = config_paths(Path(account.pw_dir))
     for path in paths:
         if path.is_symlink() or (path.exists() and not path.is_file()):

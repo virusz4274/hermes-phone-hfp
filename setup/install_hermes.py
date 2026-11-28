@@ -21,6 +21,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from setup.config_paths import environment_path, routing_path
+from setup.runtime import INSTALLATION_EPOCH, has_hfp_settings, require_current_installation
 
 
 def managed_script_command(launcher, script: Path, arguments, *, env):
@@ -233,11 +234,16 @@ def validate_source(root, expected):
     return observed
 
 
-def daemon_identity(root, record):
+def daemon_identity(root, record, *, home=None):
     try:
         value = json.loads(Path(record).read_text())
     except (OSError, ValueError, UnicodeError):
         raise ValueError("Prepared daemon identity record could not be read") from None
+    if not isinstance(value, dict):
+        raise ValueError("Prepared daemon identity record must be a mapping")
+    require_current_installation(value)
+    if home is not None and value.get("hermes_home") != str(home):
+        raise ValueError("Prepared daemon selects a different Hermes home; use one matched installation")
     raw = value.get("build_identity") if isinstance(value, dict) else None
     tools = identity_tools(root)
     normalized = tools["normalize_identity"](raw)
@@ -333,6 +339,38 @@ def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
     return identity
 
 
+def require_current_plugin(home: Path, *, prepared_daemon=False):
+    """Existing plugin data needs a clean-install receipt before publication."""
+    owned = [home / "hfp-phone", home / "hfp-phone-backups",
+             home / "plugins/hfp-phone", home / "plugins/hfp-call-awareness"]
+    owned.extend((home / "plugins").glob("hfp-phone.backup-*"))
+    for pattern in ("hfp-phone-*.py", "hfp-reminder-*.py"):
+        owned.extend((home / "scripts").glob(pattern))
+    has_data = any(path.exists() or path.is_symlink() for path in owned)
+    has_settings = has_hfp_settings(home / ".env")
+    if not has_data and (not has_settings or prepared_daemon):
+        # A prepared current daemon already passed the fresh-data guard. Its
+        # installer pins the shared management path before publishing the plugin.
+        return
+    path = home / "plugins/.install-metadata.json"
+    try:
+        if path.is_symlink():
+            raise ValueError
+        metadata = json.loads(path.read_text())
+        record = metadata.get("hfp-phone", {}) if isinstance(metadata, dict) else {}
+        current = (isinstance(record, dict) and record.get("installer") == "hfp-mcp"
+                   and type(record.get("installation_epoch")) is int
+                   and record["installation_epoch"] == INSTALLATION_EPOCH)
+    except (OSError, UnicodeError, ValueError):
+        current = False
+    if not current:
+        raise ValueError(
+            "This HFP plugin requires a clean installation. Run hfp-mcp reset --check, "
+            "then reset --apply without --keep-config before installing again. "
+            "Existing HFP configuration and data have not been changed."
+        )
+
+
 def publish_plugin(home: Path, staged: Path):
     """PM owns code publication and the corresponding dependency generation."""
     from pm import sync_venv
@@ -344,7 +382,8 @@ def publish_plugin(home: Path, staged: Path):
     previous = json.loads(metadata_path.read_text()) if metadata_path.exists() else {}
     # This generated local payload is updated by this installer, not git-pulled
     # independently of the matching supporting package.
-    record = {"installer": "hfp-mcp", "revision": tree_digest(staged)}
+    record = {"installer": "hfp-mcp", "revision": tree_digest(staged),
+              "installation_epoch": INSTALLATION_EPOCH}
     sync_venv(explicit=True, plugins=StagedUpdate({
         "staged": str(staged), "target": str(destination),
         "old_metadata": previous, "new_metadata": {**previous, "hfp-phone": record},
@@ -371,6 +410,9 @@ def install_plugin(home: Path, source: Path, *, daemon_record=None):
         raise ValueError(
             "Choose an existing Hermes home; this installer does not create profiles"
         )
+    root = source.resolve().parent
+    expected = daemon_identity(root, daemon_record, home=home) if daemon_record is not None else None
+    require_current_plugin(home, prepared_daemon=expected is not None)
     config = yaml.safe_load(config_path.read_text()) or {}
     if not isinstance(config, dict):
         raise ValueError("Hermes config must be a YAML mapping")
@@ -393,8 +435,6 @@ def install_plugin(home: Path, source: Path, *, daemon_record=None):
         plugins["disabled"] = [
             name for name in disabled if name not in {"hfp-phone", "hfp-call-awareness"}
         ]
-    root = source.resolve().parent
-    expected = daemon_identity(root, daemon_record) if daemon_record is not None else None
     observed = validate_source(root, expected)
     destination = home / "plugins" / "hfp-phone"
     backup_root = home / "hfp-phone-backups" / str(time.time_ns())

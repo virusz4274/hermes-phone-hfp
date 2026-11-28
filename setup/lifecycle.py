@@ -119,6 +119,8 @@ def installation_state(repo, home=None, launcher=None):
         state = {"format": 1, "mode": "enabled" if active or enabled else "disabled",
                  "admissions_closed": False if active or enabled else True, "repo": str(repo),
                  "operation": None, "paused_profiles": []}
+    if type(record.get("installation_epoch")) is int and record["installation_epoch"] == runtime.INSTALLATION_EPOCH:
+        state = {**state, "installation_epoch": runtime.INSTALLATION_EPOCH}
     return repo, {**state, "hermes_home": str(Path(selected_home).expanduser()) if selected_home is not None else None,
                   "hermes_launcher": str(selected_launcher)}
 
@@ -208,7 +210,7 @@ def _keep_data(path, plan):
     path = Path(path)
     config = Path.home() / ".config"
     state_root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-    kept = {config / "hfp-mcp", state_root / "hfp-mcp"}
+    kept = {config / "hfp-mcp", config / "hfp-mcp.env", state_root / "hfp-mcp"}
     kept.update(Path(info["home"]) / name for info in plan["profiles"] for name in ("hfp-phone", "hfp-phone-backups"))
     return path in kept
 

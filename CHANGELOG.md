@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- **Breaking:** use `~/.config/hfp-mcp/.env` and `routing.yaml` as the HFP
-  configuration defaults. Existing installations must manually move their files,
-  update HFP environment references and the user service, then restart when idle.
-  There is no automatic migration or legacy fallback; explicit custom path
-  overrides and `--keep-config` preservation remain supported.
+- **Breaking:** require a full HFP reset/purge and clean installation for older
+  installations. The updater rejects old installation records, including with
+  `--keep-config`, and fresh setup refuses retained HFP configuration/state.
+  New defaults are `~/.config/hfp-mcp/.env` and `routing.yaml`; no file migration
+  or runtime legacy fallback is provided. Later updates preserve data normally.
+  Guarded cleanup recognizes the former owned paths only to remove them safely.
 - Add opt-in `install/update --patch-hermes` with remembered maintenance on
   later HFP updates. Pin the bundled repair to tested Hermes bytes, preserve
   unrelated edits/stashes, verify exact identity through canonical execution
@@ -33,6 +34,8 @@
   that preserves existing environment files, routing and credentials while
   clearing HFP history, jobs, runtime state and installed components. Refuse
   missing or inconsistent preserved configuration before installation changes.
+  This maintenance option is limited to the current clean-install generation;
+  it cannot carry older data across the breaking boundary.
 - Reuse already installed host dependencies instead of upgrading them during
   a reinstall; install only missing system packages.
 - Recheck call identity before queued dial, answer and hangup commands reach

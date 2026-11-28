@@ -138,6 +138,10 @@ def prepare_installation(repo, record=None, *, fresh=False):
              "repo": str(repo), "hermes_home": record.get("hermes_home"),
              "hermes_launcher": record.get("hermes_launcher"),
              "operation": {**operation, "action": action, "phase": "preparing"}}
+    if "installation_epoch" in record:
+        state["installation_epoch"] = record["installation_epoch"]
+    else:
+        state.pop("installation_epoch", None)
     write_state(state)
     _save_management_reference(repo)
     return state
