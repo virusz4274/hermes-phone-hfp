@@ -4,10 +4,12 @@ Prepared: 2026-10-27. Status: implementation plan; all work packages pending.
 Branch: `development`. Source baseline and supporting analysis are recorded in
 [classic-voice-expansion.md](classic-voice-expansion.md).
 
-Reconciled 2026-11-27: the current Hermes persistence migration is completed
+Reconciled 2026-11-28: the current Hermes persistence migration is completed
 separately as `COMPAT-01`; it does not implement the CV milestones below. Classic
 voice is currently disabled when exact admitted-run identity is unavailable
-(`COMPAT-02`). This remains a future feature plan. Its October baseline and
+and the [optional managed repair](maintenance.md#optional-hermes-run-identity-patch)
+supplies that prerequisite. Upstream API adoption remains `COMPAT-02`; the CV
+extensions remain a future feature plan. Its October baseline and
 proposed native contracts need revalidation against the selected Hermes revision
 before implementation. See [current feature availability](compatibility.md#deferred-run-identity)
 and [completed implementation evidence](implementation-completed.yaml).

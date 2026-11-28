@@ -53,9 +53,9 @@ private profile-scope helper.
 
 ### Foreground Hermes requests
 
-On the current target, Gemini can use `ask_hermes` to pass an instruction to
-Hermes and return its result while the physical call stays active. Only one
-foreground request is admitted per call at a time. The voice conversation stays
+Without the optional identity repair, Gemini can use `ask_hermes` to pass an
+instruction to Hermes and return its result while the physical call stays active.
+Only one foreground request is admitted per call at a time. The voice conversation stays
 usable while Hermes works, and actions retain the caller's policy and normal
 approvals. Notes-only callers cannot start agent execution.
 
@@ -73,15 +73,24 @@ The bridge advertises `foreground_phone_requests` independently of exact run
 identity. Old or incompatible bridges that omit this flag keep `ask_hermes`
 unavailable. This compatibility path needs no Hermes core patch. It does not
 enable independent parallel requests, persistent task controls or continuation
-after hangup. Upgrade the daemon and plugin together.
+after hangup. With verified exact identity, the bridge can instead use its
+reusable-session task path and advertise the additional capabilities below.
+Upgrade the daemon and plugin together.
 
-### Deferred run identity
+<a id="deferred-run-identity"></a>
 
-The stock Hermes target has no accessor for the exact admitted Runs request.
+### Exact run identity and feature availability
+
+The stock Hermes target has no published plugin accessor for the exact admitted
+Runs request. It already carries identity in private execution context; a
+plugin-only adapter was prototyped against that context but is experimental and
+not part of the shipped integration. The managed repair below is the current
+supported HFP opt-in path.
+
 The provider `api_request_id` and reusable approval route identify different
-things and cannot authorize a phone task. Run identity work is tracked as
-`COMPAT-02` in [the implementation backlog](implementation-backlog.yaml) now tracks
-adoption of an upstream accessor and eventual retirement of the bundled repair.
+things and cannot authorize a phone task. `COMPAT-02` in
+[the implementation backlog](implementation-backlog.yaml) now tracks adoption
+and qualification of an upstream accessor, then retirement of the bundled repair.
 
 With that accessor unavailable:
 
@@ -108,11 +117,13 @@ unknown identity capability never enables the dependent background/classic tools
 ### Optional exact identity repair
 
 `hfp-mcp install --patch-hermes --hermes-home /path/to/home` or
-`hfp-mcp update --patch-hermes` opts in to the current bundled repair. Default
-installation remains unpatched. The supported repair adds the public
-`current_api_request_id()` accessor and binds it only from the canonical API
-principal's committed admission. Model metadata and approval routing never
-become execution identity.
+`hfp-mcp update --patch-hermes` opts in to the current bundled repair. Without
+prior opt-in, default installation remains unpatched. The repair adds our
+compatibility accessor `gateway.session_api_turn.current_api_request_id()` and
+binds it only from the canonical API principal's committed admission. It is not
+a published upstream plugin API. Model metadata and approval routing never
+become execution identity. The bundled patch changes only
+`gateway/session_api_turn.py` and `gateway/session_ingress.py` on the pinned target.
 
 The installer pins the revision and both target files' full hashes, uses Hermes's
 own checkout update lock, and refuses overlapping edits or unsupported targets.
@@ -128,7 +139,30 @@ not establish speech quality or real-call acceptance. The opt-in is remembered
 outside the daemon environment, so subsequent HFP updates validate/maintain it
 without another flag. Reset/uninstall reverses only exact HFP-owned bytes;
 external/upstream accessors and unrelated edits/stashes remain untouched. See
-[maintenance](maintenance.md#optional-hermes-run-identity-patch).
+[maintenance](maintenance.md#optional-hermes-run-identity-patch) for commands and
+[the managed-patch verification report](managed-hermes-patch-2026-11-28.md) for
+the tested installation and limits.
+
+### Upstream identity API status
+
+Checked on **2026-11-28**:
+
+- [Hermes PR #158333](https://github.com/NousResearch/hermes-agent/pull/158333)
+  is open and proposes the published accessor
+  `hermes_cli.plugin_session.session_submission_id()`, including managed-worker
+  propagation and checks against the executing turn. This is the existing
+  proposal to track and qualify rather than submitting a duplicate.
+- [Hermes PR #159657](https://github.com/NousResearch/hermes-agent/pull/159657)
+  merged on 2026-11-24 and is already included in the target above. Its session,
+  cron, silence and lineage helpers do not include the exact request-ID getter.
+  It mentions #158333 because both edit the API registry/documentation; that
+  reference does not integrate the other PR.
+
+The proposed accessor has a different name and contract from our compatibility
+getter. HFP does not currently consume it or automatically switch when a PR
+merges. Keep the verified managed repair until HFP adopts the upstream API,
+checks canonical Runs execution, hooks, task/follow-up authorization, descendants
+and revocation on the supported revision, and safely retires owned patch bytes.
 
 Before changing Hermes revisions, rerun
 `python3 scripts/check_hermes.py --hermes /path/to/hermes`. It bootstraps the

@@ -32,6 +32,21 @@ virtual environment. Run the CLI without sudo; it requests administrator access
 only for host changes. Finish [phone, credential and caller-route setup](docs/install.md)
 after a fresh installation.
 
+To opt in to the bundled Hermes identity patch on an existing installation:
+
+```bash
+hfp-mcp update --patch-hermes --check
+hfp-mcp update --patch-hermes
+```
+
+For fresh combined setup, add `--patch-hermes` to the install command above.
+With no previous opt-in, omitting it leaves Hermes unpatched. After opting in,
+normal HFP updates remember the choice and maintain the patch. Foreground
+`ask_hermes` works without it; background/parallel tasks, classic voice and agent
+follow-up decisions need exact identity in the current integration. See
+[patch maintenance](docs/maintenance.md#optional-hermes-run-identity-patch)
+for configuration-preserving updates, revision guards and removal.
+
 | Command | Purpose |
 | --- | --- |
 | `hfp-mcp --version` | Show the selected installation's recorded commit |

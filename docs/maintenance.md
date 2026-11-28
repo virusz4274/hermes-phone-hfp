@@ -19,7 +19,7 @@ changes request `sudo` access.
 | `hfp-mcp disable [--check]` | Pause owned future work, stop/disable HFP and restore normal Bluetooth audio; keep data |
 | `hfp-mcp enable [--check]` | Restore HFP audio ownership and service; resume only eligible jobs paused by this installation |
 | `hfp-mcp restart [--check]` | Restart an enabled, idle daemon after configuration changes |
-| `hfp-mcp update [--check] [--no-pull] [--python …]` | Synchronize the current tracked Git branch and rebuild the daemon/plugin together |
+| `hfp-mcp update [--check] [--no-pull] [--keep-config] [--patch-hermes] [--python …]` | Synchronize the current tracked Git branch and rebuild the daemon/plugin together |
 | `hfp-mcp reset [--apply]` | Preview by default; apply deletes HFP configuration, credentials, state and installation, restores audio, and keeps the launcher for reinstall |
 | `hfp-mcp uninstall [--apply] [--purge]` | Preview by default; apply removes installation and future automation, keeping saved HFP data unless `--purge` is selected |
 
@@ -51,7 +51,8 @@ ownership; remote/custom layouts require separate management.
    interpreter, native-binding, dependency and configuration checks.
 2. Run `hfp-mcp update` as the service user. It requires a clean tracked branch,
    fetches its upstream and permits only a fast-forward. It never switches
-   branches, discards commits, stashes edits or updates Hermes itself. Use
+   branches, discards commits, stashes edits or upgrades the Hermes revision. The
+   optional identity patch below can modify its verified source files. Use
    `--no-pull` to build an explicitly selected local revision, for offline repair
    or development. `--check` does not fetch or build anything.
 3. The updater builds a non-editable replacement wheel in its final
@@ -82,24 +83,68 @@ publication. Preview with `--check`; retry an unfinished update with the same
 
 ### Optional Hermes run-identity patch
 
-Foreground `ask_hermes` works without a core patch. To opt in to the bundled
-repair for background/reusable-session tasks, classic voice and agent follow-up
-decisions, use `hfp-mcp update --patch-hermes` (add `--keep-config` to preserve
-environment and routing bytes). For a fresh installation, add `--patch-hermes`
-alongside `--hermes-home`. Preview either command with `--check`.
+Foreground `ask_hermes` works without a core patch. The current integration uses
+the bundled repair for exact identity in background/reusable-session tasks,
+classic voice and agent follow-up decisions. Caller permissions, feature opt-ins
+and provider prerequisites still apply.
+
+On an existing installation, preview and apply the opt-in as the service user:
+
+```bash
+hfp-mcp update --patch-hermes --check
+hfp-mcp update --patch-hermes
+```
+
+Add `--keep-config` to both commands to preserve environment and routing bytes;
+the [existing-file requirements above](#updating-an-installation) still apply.
+Add `--no-pull` to use the current HFP checkout. For fresh combined setup:
+
+```bash
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --patch-hermes --check
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --patch-hermes
+```
+
+Use a current HFP checkout whose install/update help lists `--patch-hermes`.
+Fresh setup requires `--hermes-home`; add `--hermes /absolute/path/to/hermes` if
+the launcher is not on PATH. The plugin-only `setup/install_hermes.py` cannot opt
+in or establish the daemon's managed Hermes home.
+
+With no previous opt-in, omitting the flag leaves Hermes core unchanged. After
+opting in, normal HFP updates remember the choice and validate/maintain the patch
+without repeating the flag. **Omitting the flag does not opt out.** Consent and
+ownership are recorded separately from daemon environments, by default under
+`~/.local/state/hfp-mcp-management/hermes-patches/` (or beneath the selected
+management-state location). `--check` reads the plan but does not patch, build,
+restart services, run the native proof or save consent.
 
 The installer accepts only tested source bytes, refuses overlapping edits and
 verifies real native execution/hook identity before restarting services. An
 unsupported or changed target is refused; it never stashes user work or applies
-a fuzzy patch. The opt-in is remembered outside the daemon environment, so later
-HFP updates validate and maintain it without repeating the flag. Retry a failed
-update with the same effective patch choice. A separate `hermes update` may
-replace the core files; run HFP update afterwards to revalidate compatibility.
+a fuzzy patch. Application and native verification occur after plugin publication
+while the affected gateways are stopped. There is no startup or background
+patcher. Before cutover, preparation failures leave the current services selected;
+later failures use the [operation recovery rules](#failure-recovery). Retry with
+the same effective patch and `--keep-config` choices.
+
+HFP does not intercept a separate `hermes update`. That operation may replace
+the core files; afterwards explicitly run `hfp-mcp update --check`, then
+`hfp-mcp update` to revalidate and maintain a remembered patch. A new Hermes
+revision must be supported by HFP before the bundled repair can be applied;
+updates do not automatically support arbitrary future revisions. User stashes
+are neither popped nor dropped.
+
 Reset/uninstall clears this installation's opt-in and reverses only matching
 HFP-owned patch bytes after the gateways stop. An externally applied or upstream
 accessor stays intact. If another recorded installation shares the checkout, its
 opt-in retains the patch. Disable keeps the accessor while stopping HFP work.
 Overlapping edits stop removal and retain the ownership record for review.
+There is no separate patch-only opt-out command; reset/uninstall have the data
+effects described [below](#disable-reset-and-removal).
+
+Keep the verified repair until HFP adopts and qualifies a supported upstream
+identity API. A Hermes upgrade or PR merge alone does not switch the plugin to
+the proposed API or retire its owned patch. See
+[upstream status](compatibility.md#upstream-identity-api-status).
 
 ### Changing daemon Python
 
@@ -128,7 +173,9 @@ dedicated HFP configuration directory (routing and credential files), and
 `control.token`. It still deletes call/caller/workflow data, old profile backups,
 retained-profile snapshots, owned native jobs/sessions, plugins and daemon
 environments. Reinstall with `hfp-mcp install --keep-config` and the same Hermes
-home/Gemini options. An unfinished reset must be retried with the same
+home/Gemini options. Reset clears patch consent even with `--keep-config`, so
+include `--patch-hermes` again when reinstalling if you want the repair.
+An unfinished reset must be retried with the same
 `--keep-config` choice.
 
 Uninstall retires future actions and revokes their authority before removing the

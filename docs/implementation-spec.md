@@ -7,7 +7,7 @@ kept in [the completion archive](implementation-completed.yaml), outside the act
 work queue. Existing behavior remains a regression contract; do not rebuild a
 feature because a related extension or verification check is still open.
 
-Reconciled 2026-11-27. Native scheduling, scoped owner lookup, task lifetime
+Reconciled 2026-11-28. Native scheduling, scoped owner lookup, task lifetime
 controls and the current Hermes persistence migration already have implementation
 and scoped verification. QOL-01/02 and TASK-01/02/03 are now archived as completed
 source work; their regression contract is retained below. The current operation guides describe their behavior:
@@ -27,13 +27,16 @@ Deployment, physical calls, provider behavior and audio investigations have
 separate items. Historical scoped deployments do not verify the current build.
 INSTALL-01 records the verified HFP reset and fresh software installation on this
 host, with phone/provider configuration still incomplete. DEPLOY-01 covers the
-later final implementation rollout. COMPAT-02 remains explicitly deferred.
+later final implementation rollout. The
+[verified managed identity repair](managed-hermes-patch-2026-11-28.md) is available;
+upstream API adoption and patch retirement remain pending under COMPAT-02.
 
 This scope adds no second scheduler, notes store, general database tool for Gemini,
 calendar/contact service, dashboard or identity challenge. Hermes owns schedules,
 execution and native delivery; the plugin executes authorized admitted calls and
 returns evidence. Missing exact run identity disables dependent agent features;
-use current capability checks rather than reviving the historical core patch.
+use current capability checks and the
+[managed opt-in workflow](maintenance.md#optional-hermes-run-identity-patch).
 Documentation cleanup authorizes no live operations.
 
 ## How to execute and record progress
@@ -175,7 +178,9 @@ liveness and authenticated native API/bridge checks passed with both services ac
 Phone address, handset self-number, Gemini API key and caller routes remain
 intentionally unconfigured. Empty routes/default grants admit no incoming calls.
 Phone/provider readiness and live calls were not verified. Identity-dependent
-execution remains unavailable under COMPAT-02. This scoped software acceptance
+execution was unavailable at that November 27 acceptance; the later
+[managed-patch rollout](managed-hermes-patch-2026-11-28.md) verifies it separately.
+This scoped software acceptance
 does not complete VERIFY-01, DEPLOY-01 or any LIVE item. The subsequent rc3 CLI
 and lifecycle rollout is recorded [separately](cli-lifecycle-2026-11-27.md).
 
@@ -251,7 +256,8 @@ replay or uncertain-delivery replay.
 Observation-timeout owner review, an already expired pre-admission decision
 deadline, missing run-identity refusal and legacy callback holding have now been
 verified. Preserve the existing native workflow and these safeguards. Agent
-identity work remains deferred under COMPAT-02; physical-call acceptance remains
+identity is now supplied by the verified optional managed patch on the supported
+target. Upstream API adoption remains COMPAT-02; physical-call acceptance remains
 separate under LIVE-03.
 
 ### OWNER-01

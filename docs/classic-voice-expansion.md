@@ -6,12 +6,15 @@ changed or deployed by this document.
 The [implementation plan](classic-voice-integration-plan.md) defines the work
 packages, dependencies, native admission contract and acceptance gates.
 
-Status reconciled 2026-11-27: this remains supporting analysis for unfinished
+Status reconciled 2026-11-28: this remains supporting analysis for unfinished
 classic voice work. The separate `COMPAT-01` persistence migration is complete,
 but does not implement voice-model routing or streamed speech. The current Hermes
-target disables classic execution without exact admitted-run identity, deferred
-as `COMPAT-02`. Source observations below describe the October baseline and need
-revalidation before implementation; see [current compatibility](compatibility.md#deferred-run-identity).
+target disables classic execution without exact admitted-run identity. The
+[optional managed repair](maintenance.md#optional-hermes-run-identity-patch)
+supplies that prerequisite; upstream API adoption remains `COMPAT-02` and the
+voice extensions below are still pending. Source observations below describe the
+October baseline and need revalidation before implementation; see
+[current compatibility](compatibility.md#deferred-run-identity).
 
 ## Objective
 

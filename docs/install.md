@@ -17,19 +17,20 @@ daemon code comes from a wheel, so pulling alone does not change it. See
 The checkout includes the daemon, plugin, host setup and examples. See
 [compatibility](compatibility.md) before installing into Hermes.
 
-The current Hermes integration uses typed persistence APIs. Default installation
-does not apply a core patch. Gemini conversation, notes/history, and scheduling can work
-without the deferred run identity API. Foreground `ask_hermes` uses a fresh,
+The current Hermes integration uses typed persistence APIs. Without prior opt-in,
+installation does not apply a core patch. Gemini conversation, notes/history,
+and scheduling can work without the pending public run-identity API. Foreground
+`ask_hermes` uses a fresh,
 single-use native execution session while the call stays active. Background
 tasks, classic voice, and agent follow-up decisions remain disabled without
 exact run identity.
 Update the daemon and plugin together so both understand these capability flags.
 
-To enable the tested bundled exact-identity repair, add `--patch-hermes` to the
-combined installer alongside `--hermes-home`, or run `hfp-mcp update --patch-hermes`
-on an existing installation. The opt-in is remembered for later HFP updates.
-Preview with `--check`; see [patch maintenance](maintenance.md#optional-hermes-run-identity-patch)
-for revision guards, verification and removal.
+The optional bundled exact-identity repair enables these dependent features on
+the supported Hermes revision. Fresh setup examples below show both choices;
+existing installations use `hfp-mcp update --patch-hermes`. See
+[patch maintenance](maintenance.md#optional-hermes-run-identity-patch) for
+copyable update commands, remembered consent, revision guards and removal.
 
 ## 1. Prerequisites
 
@@ -45,11 +46,26 @@ The daemon uses narrowband CVSD audio: 8 kHz, mono, signed 16-bit PCM. mSBC wide
 For Gemini Live:
 
 ```bash
-python3 setup/cli.py install --check
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --hermes hermes --check
 python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --hermes hermes
 ```
 
-For classic STT/TTS only, omit `--with-gemini`.
+To opt in to the bundled Hermes identity patch instead, use this pair:
+
+```bash
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --patch-hermes --check
+python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --patch-hermes
+```
+
+Choose one pair for fresh setup. With no previous opt-in, the first leaves Hermes
+unpatched; the second records consent for later HFP updates. `--check` previews
+without applying the patch or saving consent. To reuse existing configuration
+after a reset, see [`--keep-config`](maintenance.md#disable-reset-and-removal);
+it requires existing, consistent configuration files.
+
+For classic STT/TTS only, omit `--with-gemini`. Classic also requires exact run
+identity (the optional repair on the current stock target) and configured STT/TTS
+providers; omitting Gemini alone does not make classic ready.
 
 This fresh installer requires a checkout without `.venv` and an inactive phone
 daemon. It installs OS dependencies, configures BlueZ/WirePlumber, creates a private
@@ -149,6 +165,8 @@ Optional settings stay visible as commented lines (`#HFP_...=...`) with short ex
 Skip this installation command if step 2 already used `--hermes-home`.
 The combined installer records one Hermes home and launcher for routine updates.
 Installing a plugin separately does not add it to the daemon installation record.
+This plugin-only command does not accept `--patch-hermes` or modify Hermes core.
+Use the combined installer or its recorded update path for the managed patch.
 
 Select the home used by your existing managed Hermes installation. For a typical default installation:
 
@@ -211,7 +229,10 @@ you add this setting. Active dialogue remains until reset; archived dialogue is
 retained for 30 days. See [conversation continuity](phone-routing.md#conversation-continuity)
 for voice reset/delete controls and the required Gemini transcription settings.
 
-For classic voice, set `voice: classic` and remove `fallback`. For Gemini startup fallback, add `fallback: classic` only after STT/TTS is configured in Hermes. An active conversation does not switch backends automatically.
+For classic voice, set `voice: classic` and remove `fallback`. For Gemini startup
+fallback, add `fallback: classic`. Both require exact run identity and working
+STT/TTS in Hermes; use the optional repair on the current stock target. An active
+conversation does not switch backends automatically.
 
 There is no guest default in this initial configuration. To answer unknown callers, follow [guest and known-caller profiles](phone-routing.md#optional-guest-and-known-caller-profiles) after your own route works.
 

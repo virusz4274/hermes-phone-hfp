@@ -12,7 +12,8 @@
   patch. Keep each request in a single-use native session tied to the active
   call, check native admission and descendant lineage before LLM/tool use, and
   revoke on completion, cancellation, hangup or session reset. Background and
-  reusable-session execution still require the deferred exact run identity API.
+  reusable-session execution require a verified exact-identity accessor, supplied
+  on the supported target by the optional bundled patch.
 - Include foreground native sessions in reset ownership and refuse lifecycle
   changes while their admissions remain active or unresolved.
 - Add `update --keep-config` to replace the matched daemon/plugin pair without

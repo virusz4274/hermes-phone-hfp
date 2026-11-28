@@ -39,8 +39,10 @@ identity is missing. The foreground probe uses real canonical admission,
 execution scopes and LLM/tool hook dispatch with a deterministic runner body;
 it checks descendant lineage, idempotent replay, terminal/late workers, physical
 hangup, revocation and native cancellation. Canonical exact-run accessor
-identity verification is explicitly reported as `SKIP` while `COMPAT-02` remains
-deferred; this skip does not disable the separately verified foreground path.
+identity verification is explicitly reported as `SKIP` when the compatible
+accessor is unavailable; this skip does not disable the separately verified
+foreground path. With the verified repair, exact identity is checked even while
+upstream API adoption under `COMPAT-02` remains pending.
 With `--require-run-identity`, the checker refuses a missing accessor and runs
 the real canonical identity probe instead. This is mandatory when install/update
 applies the optional patch; its task/follow-up probes use native admissions and
@@ -73,7 +75,9 @@ chats, notes and unrelated jobs, blocks external connections, and places no call
 or messages. CLI/host fixtures cover ownership refusals, audio restoration,
 preview behavior, private state paths and update failure recovery. The bounded
 management status is separate from the future shared owner readiness API
-(`OPS-01`); exact admitted-run identity remains deferred (`COMPAT-02`).
+(`OPS-01`). The optional managed patch supplies verified exact identity on the
+supported revision; upstream API adoption and patch retirement remain
+`COMPAT-02`.
 
 ## Hardware and provider checks
 
@@ -87,6 +91,7 @@ The [compatibility table](compatibility.md) lists the supported software targets
 and known limits. Dated local evidence is preserved in
 [the unified CLI/lifecycle report](cli-lifecycle-2026-11-27.md),
 [the reliability and fresh-install report](reliability-installation-2026-11-27.md),
+[the managed identity-patch report](managed-hermes-patch-2026-11-28.md),
 [native workflow verification](hermes-owner-flow-verification-2026-10-08.md) and
 [the demo readiness report](demo-readiness-2026-10-07.md); it describes those
 specific checkouts and does not guarantee current `main` or hosted CI results.

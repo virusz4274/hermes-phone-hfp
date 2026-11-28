@@ -1046,6 +1046,8 @@ items:
     source_refs:
     - path: TODO.md
       item: COMPAT-02
+    - path: docs/compatibility.md
+      item: Upstream identity API status
     entry_points:
       - src/hfp_mcp/hermes_compat.py
       - src/hfp_mcp/hermes_bridge.py
@@ -1054,9 +1056,10 @@ items:
     requirements:
       - The operator requested an opt-in maintained compatibility patch on 2026-11-28, superseding the earlier implementation deferral. The bundled current-target repair is implemented; upstream adoption remains pending.
       - Prefer an upstream accessor carrying the exact admitted API request/run through canonical execution and plugin hooks.
+      - Track the existing Hermes PR 158333 and qualify its proposed session_submission_id API in HFP before retiring the compatibility getter; a PR merge or Hermes upgrade alone does not migrate the integration.
       - Never authorize from a provider request ID, reusable approval route, latest conversation run, or session prefix.
       - Keep reusable-session delegation, parallel/background tasks, classic voice and agent follow-up decisions unavailable until exact identity propagation and revocation pass on the real native path. Single-use foreground ask_hermes has separate native admission and live-call authority checks.
-      - Keep stock-runtime missing identity explicit. Opted-in install/update requires canonical verification, never a skip; default installation remains unpatched.
+      - Keep stock-runtime missing identity explicit. Opted-in install/update requires canonical verification, never a skip; installation without prior opt-in remains unpatched, while later HFP updates remember consent.
       - Retire the bundled repair only after an unpatched upstream target passes the same authority and revocation checks.
     acceptance:
     - id: COMPAT-02-A2

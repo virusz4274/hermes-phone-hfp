@@ -69,12 +69,18 @@ CV-00–CV-08 for voice-turn routing, streaming and their acceptance. These are
 future extensions; current feature availability is in
 [compatibility](docs/compatibility.md#deferred-run-identity).
 
-## Deferred run identity
+<a id="deferred-run-identity"></a>
+
+## Upstream run-identity adoption
 
 - [ ] **COMPAT-02** — Adopt the upstream exact admitted-run accessor when it is
   available and retire the bundled compatibility repair after native verification.
   The optional `--patch-hermes` path now supplies and verifies the accessor on
   the supported revision. Unpatched foreground `ask_hermes` remains independent.
+  Track [Hermes PR #158333](https://github.com/NousResearch/hermes-agent/pull/158333)
+  and keep the verified repair until HFP integrates and qualifies the upstream
+  API; a merge alone does not switch the plugin. See
+  [upstream status](docs/compatibility.md#upstream-identity-api-status).
   Never substitute provider request IDs, conversation routes, latest-run lookup
   or session prefixes as authority.
 
