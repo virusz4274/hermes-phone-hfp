@@ -6,6 +6,12 @@ For a first installation, follow [Installation](install.md). This reference cove
 
 Run one `hfp-mcp` Bluetooth owner. Its in-process controller selects the caller's route, establishes an authenticated Hermes session binding, then starts Gemini Live or classic voice. The selected Hermes gateway owns agent execution.
 
+On the current stock Hermes target, Gemini supports one call-bound foreground
+`ask_hermes` request at a time. Background/parallel tasks, classic voice (including
+fallback), and agent follow-up decisions require verified exact run identity.
+The optional managed repair supplies it on the supported revision; see
+[current capabilities and patch requirements](compatibility.md#deferred-run-identity).
+
 `phone.version: 1` in the daemon YAML enables routing. Without a `phone` section the daemon serves low-level MCP clients without an automatic phone assistant. Routes are loaded at service startup; active calls never change profile or permission policy in place.
 
 The daemon and phone plugin must read equivalent phone routing configuration. The Hermes installer selects the explicit existing routing path or the default `~/.config/hfp-mcp/routing.yaml` and writes `HFP_MCP_CONFIG` in both local environment files. Use its `--phone-config` option for a custom path. On separate hosts, keep the routing content equivalent and use the appropriate local path on each host. Keep secrets outside YAML.
@@ -711,9 +717,15 @@ the caller specifies another system. Testing the assistant does not imply fictio
 Only caller-established pretend scenarios should be described as fictional in a
 handoff, including when the conversation is in Malayalam or another language.
 
-Without continuity, Gemini cancellation of a pending function revokes that request's
-binding and stops its Hermes run. With continuity, a task is owned independently
-of the initial Gemini function response: submission returns promptly, reporting
+In foreground mode, Gemini cancellation of a pending function revokes that
+request's binding and stops its Hermes run. Hangup also stops the request, even
+when conversation continuity is configured. No background continuation or
+parallel task controls are available in this mode.
+
+With verified exact run identity, requests without continuity retain the same
+call-bound cancellation behavior. With continuity and native task capability,
+a task is owned independently of the initial Gemini function response:
+submission returns promptly, reporting
 whether admission is still pending or confirmed, and completion is delivered as a
 separate task update. Ordinary interruptions stop speech without cancelling the
 task. Hangup stops call-bound work; authorized continued work retains its separate
@@ -725,6 +737,11 @@ reduce unnecessary handoffs and misleading claims, but cannot guarantee model
 compliance or eliminate recognition errors and provider interruptions.
 
 ## Natural task handling
+
+The task controls and continuation behavior in this section require verified
+exact run identity and native task capability, with conversation continuity
+enabled. Without those capabilities, use the foreground request behavior above;
+setting `background_tasks: true` alone does not enable them.
 
 `ask_hermes` infers `relationship`, an optional original `task_id`, and
 `continue_after_call` from the conversation. Ordinary and long requests use the
@@ -793,18 +810,19 @@ Never map every destination to your admin profile.
 
 Inbound calls use the presented caller number. `auto_answer: false` leaves permitted incoming calls unanswered until answered through phone control. Once active, the controller attaches the selected voice backend. It still declines calls without a permitted route.
 
-Check pending actions and resolve one exact approval request from the repository root:
+Check pending actions and resolve one exact approval request:
 
 ```bash
-.venv/bin/hfp-mcp phone status
-.venv/bin/hfp-mcp phone approve --request-id <pending-request-id>
+hfp-mcp phone status
+hfp-mcp phone approve --request-id <pending-request-id>
 # Or deny that request:
-.venv/bin/hfp-mcp phone deny --request-id <pending-request-id>
+hfp-mcp phone deny --request-id <pending-request-id>
 ```
 
 Use the request ID shown in status, not the call ID or run ID. The owner-chat `hfp_phone_approval` tool provides the same operation. Gemini does not grant approval. A rejected, cancelled or uncertain action must not be described as completed.
 
-For commands shown as `hfp-mcp` elsewhere in this reference, activate the repository virtualenv (`source .venv/bin/activate`) or use `.venv/bin/hfp-mcp` explicitly.
+Installation provides `~/.local/bin/hfp-mcp`. With `~/.local/bin` on `PATH`, these
+commands work from any directory without activating a virtual environment.
 
 ## Integrations
 
@@ -844,9 +862,12 @@ For installations created after the clean-install boundary, rerun the plugin ins
 
 Restart the selected Hermes gateway after installation. No gateway restart is performed by the plugin installer.
 
-To remove phone assistance, stop the HFP daemon between calls, disable `hfp-phone` in the selected Hermes profile, and remove the `phone` section from the HFP YAML. Start the daemon again if you still need low-level MCP calling. Caller notes are retained under `<Hermes home>/hfp-phone/`; delete them separately only if you want to erase that data. The daemon's authenticated MCP tools remain independently usable.
+To stop phone assistance temporarily and release Bluetooth audio, use
+`hfp-mcp disable`; `hfp-mcp enable` restores it. Saved configuration and caller
+notes are retained. Use the guarded `hfp-mcp uninstall` flow to remove the
+integration, or full reset/purge when you also want to erase HFP data.
 
-For the complete update policy, backup locations and full manual uninstall procedure, see [Maintenance](maintenance.md).
+For the complete update policy, backup locations and guarded uninstall procedure, see [Maintenance](maintenance.md).
 
 ## Hardware acceptance
 

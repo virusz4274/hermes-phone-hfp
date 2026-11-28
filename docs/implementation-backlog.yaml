@@ -1,5 +1,7 @@
 # Remaining work only; completed items and checks are in implementation-completed.yaml.
 # The specification and current operation guides retain the regression contract.
+# Migration/preservation work applies within the new installation generation;
+# pre-boundary data requires full reset/purge (docs/maintenance.md#clean-install-boundary).
 schema_version: 1
 spec: docs/implementation-spec.md
 completion_boundary:

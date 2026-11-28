@@ -12,7 +12,9 @@ and live acceptance remain separate.
 
 The authorized HFP reset and fresh software installation are also verified in the
 [installation report](docs/reliability-installation-2026-11-27.md). Phone, Gemini
-and caller-route configuration and live acceptance remain outstanding.
+and caller routes were unconfigured at that acceptance; check configuration on
+the selected deployment rather than inferring its current state from the report.
+Live acceptance remains outstanding.
 
 QOL-02 CLI errors, output modes and bounded status reads are complete in the
 verified source; their automated evidence is in the completion archive. The

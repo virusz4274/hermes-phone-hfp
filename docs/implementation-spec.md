@@ -7,7 +7,7 @@ kept in [the completion archive](implementation-completed.yaml), outside the act
 work queue. Existing behavior remains a regression contract; do not rebuild a
 feature because a related extension or verification check is still open.
 
-Reconciled 2026-11-28. Native scheduling, scoped owner lookup, task lifetime
+Reconciled 2026-11-29. Native scheduling, scoped owner lookup, task lifetime
 controls and the current Hermes persistence migration already have implementation
 and scoped verification. QOL-01/02 and TASK-01/02/03 are now archived as completed
 source work; their regression contract is retained below. The current operation guides describe their behavior:
@@ -26,8 +26,8 @@ Keep completed checks covered by regression tests without listing them as new wo
 Deployment, physical calls, provider behavior and audio investigations have
 separate items. Historical scoped deployments do not verify the current build.
 INSTALL-01 records the verified HFP reset and fresh software installation on this
-host, with phone/provider configuration still incomplete. DEPLOY-01 covers the
-later final implementation rollout. The
+host, with phone/provider configuration incomplete at that acceptance. DEPLOY-01
+covers the later final implementation rollout. The
 [verified managed identity repair](managed-hermes-patch-2026-11-28.md) is available;
 upstream API adoption and patch retirement remain pending under COMPAT-02.
 
@@ -38,6 +38,12 @@ returns evidence. Missing exact run identity disables dependent agent features;
 use current capability checks and the
 [managed opt-in workflow](maintenance.md#optional-hermes-run-identity-patch).
 Documentation cleanup authorizes no live operations.
+
+The current [clean-install boundary](maintenance.md#clean-install-boundary)
+requires older installations to clear HFP configuration and data before fresh
+setup. Migration and data-preservation requirements below apply to later
+updates within the new installation generation; they do not authorize carrying
+pre-boundary settings or databases into it.
 
 ## How to execute and record progress
 
@@ -175,8 +181,9 @@ credentials and Bluetooth pairing were preserved. At that acceptance, a matched
 all 56 Python modules and the daemon wheel matched the frozen build. Update checks, daemon
 liveness and authenticated native API/bridge checks passed with both services active.
 
-Phone address, handset self-number, Gemini API key and caller routes remain
-intentionally unconfigured. Empty routes/default grants admit no incoming calls.
+At that acceptance, phone address, handset self-number, Gemini API key and caller
+routes were intentionally unconfigured. Empty routes/default grants admit no
+incoming calls.
 Phone/provider readiness and live calls were not verified. Identity-dependent
 execution was unavailable at that November 27 acceptance; the later
 [managed-patch rollout](managed-hermes-patch-2026-11-28.md) verifies it separately.
@@ -397,7 +404,8 @@ for public interface/package changes. Run the existing isolated Hermes
 compatibility script with a supported disposable installation. If unavailable,
 record the blocker rather than substituting fake tests for that integration gate.
 Update usage/configuration, data handling, compatibility, and upgrade docs for
-new behavior. Test migrations preserve existing notes, call IDs, and task links.
+new behavior. Within the supported installation generation, test that migrations
+preserve existing notes, call IDs, and task links.
 Public installation docs must not imply the live matrix was completed by CI.
 
 ### DEPLOY-01

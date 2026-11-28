@@ -1,7 +1,7 @@
 # Validation and compatibility
 
-`main` is the install source and the branch checked by pull requests. CI runs
-automated checks on pull requests to `main`, pushes to `main`, and manual runs.
+`main` is the install source. CI runs automated tests on all pull requests,
+pushes to `main`, and manual runs.
 It does not publish packages or create a release.
 
 ## Automated checks
@@ -22,8 +22,19 @@ python3 scripts/smoke_packages.py dist/*
 
 The CI packaging job builds distributions on pull requests to `main` and on
 manual runs. Its artifacts are checks for that commit, not published releases.
-CI tests the daemon suite on Python 3.13; the supported Python range is
-3.11–3.13, but the full range is not currently tested in CI.
+CI runs the full daemon suite on Python 3.13. On pull requests and manual runs,
+the native environment/import checks cover Python 3.11–3.13 through Debian
+Bookworm, Ubuntu 24.04 and Debian Trixie on x86-64 and ARM64. These smoke checks
+do not run the full suite on every supported interpreter. Portable-package
+checks use Python 3.13 and 3.14.
+
+The installation tests exercise the
+[clean-install boundary](maintenance.md#clean-install-boundary): older daemon
+and plugin records are refused before updating, retained HFP data blocks fresh
+setup, and guarded reset/purge clears owned data while preserving unrelated
+records. The supported configuration-only reuse flow checks a completed
+current-generation cleanup and matching installation scope; it cannot bypass
+the breaking upgrade.
 
 Use the interpreter containing the Hermes installation to run the compatibility
 check against that Hermes checkout:
@@ -95,3 +106,5 @@ and known limits. Dated local evidence is preserved in
 [native workflow verification](hermes-owner-flow-verification-2026-10-08.md) and
 [the demo readiness report](demo-readiness-2026-10-07.md); it describes those
 specific checkouts and does not guarantee current `main` or hosted CI results.
+Commands in those historical reports do not override the current clean-install
+requirement.

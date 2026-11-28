@@ -175,8 +175,8 @@ workflow state and owned native jobs/sessions. The management journal and launch
 remain so `hfp-mcp install` can reinstall. Legacy real-directory `.venv` layouts
 use this explicit reset/fresh-install path; no old data is migrated automatically.
 
-Within the current clean-install generation, to clear HFP history and runtime
-state while reusing your setup, run
+For a current-generation installation whose recorded Hermes home is its only
+HFP profile, clear HFP history and runtime state while reusing configuration with
 `hfp-mcp reset --keep-config --check`, then repeat with `--apply`.
 This keeps the existing daemon/profile environment files byte-for-byte, the
 dedicated HFP configuration directory (routing and credential files), and
@@ -189,6 +189,10 @@ An unfinished reset must be retried with the same
 `--keep-config` choice.
 This preservation mode is refused for older installation generations; it cannot
 be used for [the breaking upgrade](#clean-install-boundary).
+It republishes only the recorded home's plugin. For multiple HFP profiles, use
+a full reset and configure each profile again: retained named-profile settings
+without a current plugin receipt cannot be republished by the plugin-only
+installer.
 
 Uninstall retires future actions and revokes their authority before removing the
 plugin. Its default retained data includes HFP configuration, credentials, caller
@@ -197,14 +201,19 @@ shared Hermes settings/provider credentials remain. Retaining this data does not
 qualify any installation for fresh setup: the fresh installer refuses retained
 history, workflow/runtime state and plugin stores even within the current
 installation generation. Use a full reset or `--purge` to clear them before
-fresh setup. To retain only configuration within the current generation, complete
-the guarded `reset --keep-config` flow above before `install --keep-config`;
-the completed reset record and absence of those stores are both required.
+fresh setup. If you want configuration-only reuse, choose the supported
+`reset --keep-config` flow above while the current-generation installation is
+still installed, rather than uninstalling first. This flow provides the completed
+cleanup record and cleared stores that `install --keep-config` checks.
 Reinstalling cannot revive retired calls or reports. `--purge` also deletes saved
 HFP data. Neither form removes the source checkout, unrelated native chats/jobs,
 Bluetooth bonds or shared dependencies. Operator backups and root's private host
 configuration snapshots follow separate retention; purge does not erase those
 copies.
+Uninstall removes the global launcher. With `--purge`, successful completion
+also removes the management journal and admission lock. Reinstall from the
+checkout with `python3 setup/cli.py install ...`; reset keeps the recovery
+launcher and journal instead.
 
 Host restoration uses a root-owned ownership journal. Only unchanged owned files
 or exact recognized legacy HFP templates may be removed. Edited/unknown files
@@ -215,7 +224,7 @@ without the removed plugin; an already stopped gateway stays stopped.
 
 ### Failure recovery
 
-Operations retain a private journal under `~/.local/state/hfp-mcp-management/`
+Unfinished operations retain a private journal under `~/.local/state/hfp-mcp-management/`
 (or the recorded state location). Preparation leaves the selected environment
 intact. After cutover, failures leave admission closed and affected services
 stopped. Resolve the reported blocker and retry the same command. Paused-job
@@ -293,9 +302,11 @@ runtime configuration does not read them. Unknown ownership, active work or
 unsupported shared/custom paths require review rather than unguarded deletion.
 
 Unrelated Hermes chats, profiles, provider settings and jobs remain, as do
-Bluetooth bonds and shared system packages. The recovery launcher and management
-journal remain for reinstall. Operator and host backups have separate retention;
-no backup settings or history are restored automatically.
+Bluetooth bonds and shared system packages. Reset keeps the recovery launcher
+and management journal; uninstall removes the launcher, and successful purge
+also removes the completed journal. The source dispatcher used above remains
+available for reinstall. Operator and host backups have separate retention; no
+backup settings or history are restored automatically.
 
 After installing, select/enroll the handset as needed, configure Gemini and the
 API/binding credentials, and create caller routes again using

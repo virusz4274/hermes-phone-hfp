@@ -66,7 +66,9 @@ Choose one pair for fresh setup. With no previous opt-in, the first leaves Herme
 unpatched; the second records consent for later HFP updates. `--check` previews
 without applying the patch or saving consent. The first installation across this
 boundary starts with empty HFP configuration and data. `--keep-config` is only
-for supported maintenance within the new installation generation; see
+for supported maintenance within the new installation generation. Follow the
+guarded reset/reinstall flow with the same recorded Hermes home. Configuration
+reuse supports a single HFP profile; see
 [reset and removal](maintenance.md#disable-reset-and-removal).
 
 For classic STT/TTS only, omit `--with-gemini`. Classic also requires exact run
@@ -181,9 +183,11 @@ The combined installer records one Hermes home and launcher for routine updates.
 Installing a plugin separately does not add it to the daemon installation record.
 This plugin-only command does not accept `--patch-hermes` or modify Hermes core.
 Use the combined installer or its recorded update path for the managed patch.
-An older plugin or HFP store is also subject to the clean-install boundary.
+An older plugin, HFP store or retained HFP profile settings are also subject to
+the clean-install boundary.
 Run the guarded full reset for that Hermes home before installing it again;
 the plugin-only installer refuses to publish over an unrecognized installation.
+For a new profile, install the plugin before adding HFP settings to its `.env`.
 
 Select the home used by your existing managed Hermes installation. For a typical default installation:
 

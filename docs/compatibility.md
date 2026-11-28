@@ -21,12 +21,16 @@ D-Bus/GLib bindings. This avoids replacing Hermes's own MCP dependency. Install
 
 The [2026-11-27 reliability and installation report](reliability-installation-2026-11-27.md)
 records a fresh matched `0.1.1rc2` daemon/plugin installation, source hashes and
-authenticated bridge checks on this target. Phone selection, Gemini credentials
-and caller routes remain unconfigured after the authorized reset; no live calling
-or provider-quality acceptance is implied.
+authenticated bridge checks on this target. At that November 27 acceptance,
+phone selection, Gemini credentials and caller routes were unconfigured; the
+report does not establish current local configuration or live provider quality.
 
 The fresh installer creates `.venv-<id>` directories and selects one through
-`.venv`. Legacy real-directory venvs require a clean reinstall. The updater's
+`.venv`. This release also requires a
+[full reset/purge and clean installation](maintenance.md#clean-install-boundary)
+for older installation generations, including earlier wheel layouts. Moving
+files or passing `--keep-config` does not satisfy that boundary. Later updates
+within the new generation preserve data normally. The updater's
 `--check` validates the recorded Python and application dependencies without
 starting Hermes, building packages, or changing services. Different daemon and
 Hermes Python minor versions are supported; native bindings must match the daemon
@@ -116,8 +120,10 @@ unknown identity capability never enables the dependent background/classic tools
 
 ### Optional exact identity repair
 
-`hfp-mcp install --patch-hermes --hermes-home /path/to/home` or
-`hfp-mcp update --patch-hermes` opts in to the current bundled repair. Without
+Add `--patch-hermes` to a fresh combined install with `--hermes-home`, or use
+`hfp-mcp update --patch-hermes` on an installation created after the
+[clean-install boundary](maintenance.md#clean-install-boundary), to opt in to the
+current bundled repair. Without
 prior opt-in, default installation remains unpatched. The repair adds our
 compatibility accessor `gateway.session_api_turn.current_api_request_id()` and
 binds it only from the canonical API principal's committed admission. It is not
@@ -145,7 +151,7 @@ the tested installation and limits.
 
 ### Upstream identity API status
 
-Checked on **2026-11-28**:
+Checked on **2026-11-29**:
 
 - [Hermes PR #158333](https://github.com/NousResearch/hermes-agent/pull/158333)
   is open and proposes the published accessor
