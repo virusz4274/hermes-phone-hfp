@@ -18,6 +18,13 @@ See [current feature availability](docs/compatibility.md#deferred-run-identity).
 
 ## Install and manage Hermes Phone
 
+HFP configuration lives in `~/.config/hfp-mcp/`: `.env` holds credentials and
+runtime settings; `routing.yaml` holds caller routes and permissions.
+**Breaking path change:** existing installations must move the old files and
+update their HFP path references manually before upgrading. There is no legacy
+fallback or automatic file migration. Follow
+[the manual upgrade steps](docs/maintenance.md#configuration-paths-and-migration).
+
 From a checkout of the newest version, run initial setup as your normal user:
 
 ```bash

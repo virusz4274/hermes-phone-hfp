@@ -17,6 +17,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from setup import runtime
+from setup.config_paths import environment_path
 
 _GATE_FILE = Path(__file__).resolve().parents[1] / "src/hfp_mcp/management_gate.py"
 _spec = importlib.util.spec_from_file_location("_hfp_management_gate", _GATE_FILE)
@@ -175,7 +176,7 @@ def sync_management_environment(repo):
     if recorded:
         os.environ["HFP_MCP_MANAGEMENT_FILE"] = str(gate._safe(recorded))
     selected = str(gate._safe(state_path()))
-    daemon_env = Path.home() / ".config/hfp-mcp.env"
+    daemon_env = environment_path()
     if not daemon_env.is_file():
         raise ValueError("Daemon environment is missing; install it before syncing management state")
     paths = [daemon_env]

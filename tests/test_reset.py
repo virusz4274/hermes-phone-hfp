@@ -56,8 +56,8 @@ def installation(tmp_path, monkeypatch):
     write(home / "skills/unrelated/SKILL.md", "keep this skill\n")
     write(home / "profiles/unrelated/config.yaml", "model: unrelated-profile\n")
     write(home / "profiles/unrelated/.env", "HFP_NOT_OURS=leave-unrelated-profile\n")
-    phone_config = write(user / ".config/hfp-mcp/config.yaml", "phone:\n  version: 999\n  obsolete_key: old\n")
-    write(user / ".config/hfp-mcp.env", f'HFP_MCP_CONFIG="{phone_config}"\nHFP_MCP_BEARER_TOKEN=discard-control-secret\n')
+    phone_config = write(user / ".config/hfp-mcp/routing.yaml", "phone:\n  version: 999\n  obsolete_key: old\n")
+    write(user / ".config/hfp-mcp/.env", f'HFP_MCP_CONFIG="{phone_config}"\nHFP_MCP_BEARER_TOKEN=discard-control-secret\n')
     write(user / "state/hfp-mcp/calls.db", "discard calls")
     write(user / "state/hfp-mcp/control.token", "discard-control-secret")
     write(user / "run/hfp-mcp/state.json", '{"idle": true}')
@@ -325,7 +325,7 @@ def test_apply_removes_exact_native_owners_before_plugin_and_preserves_shared_da
     reset.perform_reset(site.repo, site.home, "hermes", apply=True)
     assert not site.old.exists() and not site.unit.exists()
     assert not (site.home / "hfp-phone").exists()
-    assert not (site.user / ".config/hfp-mcp.env").exists()
+    assert not (site.user / ".config/hfp-mcp/.env").exists()
     assert not (site.user / "state/hfp-mcp").exists()
     assert set(native.records) == {"unrelated-root"}
     assert [job["id"] for job in native.read_jobs()] == ["unrelated-job"]
@@ -408,8 +408,8 @@ def test_reset_preview_never_removes_native_patch(installation, native, monkeypa
 
 def test_keep_config_reset_preserves_live_settings_and_credentials_but_clears_history(installation, native):
     site = installation
-    settings = [site.user / ".config/hfp-mcp.env", site.home / ".env",
-                site.user / ".config/hfp-mcp/config.yaml", site.user / "state/hfp-mcp/control.token"]
+    settings = [site.user / ".config/hfp-mcp/.env", site.home / ".env",
+                site.user / ".config/hfp-mcp/routing.yaml", site.user / "state/hfp-mcp/control.token"]
     credential = write(site.user / ".config/hfp-mcp/provider.key", "retained credential\n")
     credential.chmod(0o600)
     settings.append(credential)
@@ -441,8 +441,25 @@ def test_keep_config_preview_is_read_only_and_does_not_retain_state_backups(inst
     assert str(site.user / "state/hfp-mcp/backups") in paths
     assert str(site.user / "state/hfp-mcp/control.token") not in paths
     assert str(site.user / ".config/hfp-mcp") not in paths
-    assert str(site.user / ".config/hfp-mcp.env") not in paths
+    assert str(site.user / ".config/hfp-mcp/.env") not in paths
     assert "Keep existing environment, routing and credentials" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("keep_config", [False, True])
+def test_reset_tracks_current_routing_path_and_preserves_only_when_requested(installation, native, keep_config):
+    site = installation
+    routing = site.user / ".config/hfp-mcp/routing.yaml"
+    daemon = routing.parent / ".env"
+    original = {p: (p.read_bytes(), reset.identity(p)) for p in (routing, daemon)}
+
+    plan = reset.perform_reset(site.repo, site.home, "hermes", apply=True, keep_config=keep_config)
+
+    assert plan["profiles"][0]["routing_path"] == str(routing)
+    if keep_config:
+        assert {p: (p.read_bytes(), reset.identity(p)) for p in (routing, daemon)} == original
+    else:
+        assert not routing.exists() and not daemon.exists()
+    assert set(native.records) == {"unrelated-root"}
 
 
 def test_keep_config_state_child_symlink_is_removed_without_following_target(installation, native, tmp_path):
@@ -740,10 +757,10 @@ def test_custom_external_state_path_is_rejected(installation, monkeypatch, sourc
         with (installation.home / ".env").open("a") as stream:
             stream.write(f"HFP_MCP_DATABASE={custom}\n")
     elif source == "daemon":
-        with (installation.user / ".config/hfp-mcp.env").open("a") as stream:
+        with (installation.user / ".config/hfp-mcp/.env").open("a") as stream:
             stream.write(f"HFP_MCP_DATABASE={custom}\n")
     else:
-        write(installation.user / ".config/hfp-mcp/config.yaml", f"privacy:\n  database_file: {custom}\n")
+        write(installation.user / ".config/hfp-mcp/routing.yaml", f"privacy:\n  database_file: {custom}\n")
     with pytest.raises(ValueError, match="Custom|custom|state path"):
         plan = reset.discover(installation.repo, installation.home)
         reset.native_inventory(plan["profiles"][0])
@@ -752,7 +769,7 @@ def test_custom_external_state_path_is_rejected(installation, monkeypatch, sourc
 
 def test_custom_shared_yaml_is_refused_and_not_overwritten(installation):
     shared = write(installation.user / "shared.yaml", "other_plugin: keep\nphone: invalid-old-config\n")
-    write(installation.user / ".config/hfp-mcp.env", f"HFP_MCP_CONFIG={shared}\n")
+    write(installation.user / ".config/hfp-mcp/.env", f"HFP_MCP_CONFIG={shared}\n")
     with pytest.raises(ValueError, match="Custom/shared"):
         reset.discover(installation.repo, installation.home)
     assert shared.read_text() == "other_plugin: keep\nphone: invalid-old-config\n"

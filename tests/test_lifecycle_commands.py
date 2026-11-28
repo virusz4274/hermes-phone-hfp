@@ -49,8 +49,8 @@ def deployment(tmp_path, monkeypatch):
     write(home / ".env", "API_SERVER_KEY=keep-shared-api\nPROVIDER_KEY=keep-provider\nHFP_HERMES_BRIDGE_KEY=retain-bridge\n")
     write(home / "plugins/hfp-phone/plugin.yaml", "name: hfp-phone\n")
     write(home / "plugins/unrelated/plugin.yaml", "name: unrelated\n")
-    cfg = write(user / ".config/hfp-mcp/config.yaml", "phone: {version: 1}\n")
-    write(user / ".config/hfp-mcp.env", f'HFP_MCP_CONFIG="{cfg}"\nHFP_MCP_BEARER_TOKEN=retain-control\n')
+    cfg = write(user / ".config/hfp-mcp/routing.yaml", "phone: {version: 1}\n")
+    write(user / ".config/hfp-mcp/.env", f'HFP_MCP_CONFIG="{cfg}"\nHFP_MCP_BEARER_TOKEN=retain-control\n')
     write(user / "state/hfp-mcp/control.token", "retain-control\n")
     calls = user / "state/hfp-mcp/calls.db"
     with sqlite3.connect(calls) as db:
@@ -303,7 +303,8 @@ def test_reset_restores_audio_before_native_or_data_cleanup(deployment):
 
 def test_reset_keep_config_wipes_owned_data_and_keeps_settings_exactly(deployment):
     site = deployment
-    protected = [site.user / ".config/hfp-mcp.env", site.user / ".config/hfp-mcp/config.yaml",
+    daemon, routing = site.user / ".config/hfp-mcp/.env", site.user / ".config/hfp-mcp/routing.yaml"
+    protected = [daemon, routing,
                  site.home / ".env", site.user / "state/hfp-mcp/control.token"]
     original = {path: (path.read_bytes(), reset.identity(path)) for path in protected}
     result = lifecycle.perform(site.repo, "reset", keep_config=True)
@@ -353,6 +354,8 @@ def test_failed_host_reset_does_not_delete_ledgers_or_plugin(deployment):
 
 def test_retained_uninstall_preserves_notes_history_settings_and_retires_future_work(deployment):
     site = deployment
+    daemon, routing = site.user / ".config/hfp-mcp/.env", site.user / ".config/hfp-mcp/routing.yaml"
+    settings = {path: (path.read_bytes(), reset.identity(path)) for path in (daemon, routing)}
     calls = site.calls.read_bytes()
     with sqlite3.connect(site.caller) as db:
         notes = db.execute("SELECT * FROM notes").fetchall()
@@ -364,7 +367,7 @@ def test_retained_uninstall_preserves_notes_history_settings_and_retires_future_
         assert json.loads(db.execute("SELECT data FROM phone_tasks").fetchone()[0])["lifecycle_retired"]
     assert site.calls.read_bytes() == calls
     assert (site.home / "state.db").read_bytes() == before_core
-    assert (site.user / ".config/hfp-mcp.env").exists()
+    assert {path: (path.read_bytes(), reset.identity(path)) for path in (daemon, routing)} == settings
     assert not management.launcher_path().exists()
     assert not (site.repo / ".venv").exists() and not site.unit.exists()
     assert not (site.home / "plugins/hfp-phone").exists() and (site.home / "plugins/unrelated").exists()
@@ -406,7 +409,7 @@ def test_patch_removal_refusal_keeps_lifecycle_data_and_plugins(deployment, monk
     site = deployment
     paths = [site.caller, site.calls, site.home / 'hfp-phone/workflows.sqlite3',
              site.home / 'state.db', site.home / 'config.yaml', site.home / '.env',
-             site.user / '.config/hfp-mcp.env', site.user / '.config/hfp-mcp/config.yaml',
+             site.user / '.config/hfp-mcp/.env', site.user / '.config/hfp-mcp/routing.yaml',
              site.user / 'state/hfp-mcp/control.token']
     protected = {path: (path.read_bytes(), reset.identity(path)) for path in paths}
     def refuse(*args):

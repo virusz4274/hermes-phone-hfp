@@ -8,7 +8,14 @@ Run one `hfp-mcp` Bluetooth owner. Its in-process controller selects the caller'
 
 `phone.version: 1` in the daemon YAML enables routing. Without a `phone` section the daemon serves low-level MCP clients without an automatic phone assistant. Routes are loaded at service startup; active calls never change profile or permission policy in place.
 
-The daemon and phone plugin must read equivalent phone routing configuration. The Hermes installer selects the existing routing path or the default `~/.config/hfp-mcp/config.yaml` and writes `HFP_MCP_CONFIG` in both local environment files. Use its `--phone-config` option for a custom path. On separate hosts, keep the routing content equivalent and use the appropriate local path on each host. Keep secrets outside YAML.
+The daemon and phone plugin must read equivalent phone routing configuration. The Hermes installer selects the explicit existing routing path or the default `~/.config/hfp-mcp/routing.yaml` and writes `HFP_MCP_CONFIG` in both local environment files. Use its `--phone-config` option for a custom path. On separate hosts, keep the routing content equivalent and use the appropriate local path on each host. Keep secrets outside YAML.
+
+The daemon environment is `~/.config/hfp-mcp/.env`; it sits beside
+`routing.yaml`. Existing installations must complete
+[the manual path upgrade](maintenance.md#configuration-paths-and-migration)
+before upgrading; no automatic migration or legacy fallback is provided.
+The YAML schema is unchanged, including optional `server`, `bluetooth` and
+`privacy` sections.
 
 Each endpoint names an existing Hermes profile, API base URL, API-token environment variable, and a **different** phone-binding-token environment variable. Use random secrets of at least 32 characters. The bridge token is for daemon-to-plugin authorization and must not be exposed as an agent tool argument.
 
@@ -23,7 +30,7 @@ In the example, admin callers use personal tools with normal approvals, known ca
 For a default-profile endpoint:
 
 ```dotenv
-# Daemon environment (~/.config/hfp-mcp.env)
+# Daemon environment (~/.config/hfp-mcp/.env)
 HFP_HERMES_API_KEY=<at-least-32-random-characters>
 HFP_HERMES_BRIDGE_KEY=<different-at-least-32-random-characters>
 HFP_GEMINI_API_KEY=<your-gemini-key-if-used>
@@ -114,10 +121,10 @@ API_SERVER_ENABLED=true
 API_SERVER_PORT=8643
 API_SERVER_KEY=<guest-api-secret>
 HFP_GUEST_BRIDGE_KEY=<guest-binding-secret>
-HFP_MCP_CONFIG=/absolute/path/to/.config/hfp-mcp/config.yaml
+HFP_MCP_CONFIG=/absolute/path/to/.config/hfp-mcp/routing.yaml
 ```
 
-Use the same shared routing path as the daemon. In `~/.config/hfp-mcp.env`, add:
+Use the same shared routing path as the daemon. In `~/.config/hfp-mcp/.env`, add:
 
 ```dotenv
 HFP_GUEST_API_KEY=<same-guest-api-secret>
@@ -827,7 +834,7 @@ Separate profile gateway processes are the default. Give each endpoint its exist
 
 For an already-enabled Hermes multiplexer, use `http://127.0.0.1:8642/p/<profile>` for named endpoints. Install the plugin in the default home and each receiving profile. The default plugin registers explicit mirrors for its custom binding/speech routes; Hermes supplies the native Runs routes. Named-profile requests use their own API and bridge credentials. Do not enable a second API listener for profiles served by the multiplexer. This installer never enables multiplexing.
 
-Use HTTPS or an SSH tunnel between hosts. The router rejects plaintext non-loopback HTTP endpoints. Keep profile data and speech-provider credentials on the Hermes host. For owner controls from a different host/user, set `HFP_MCP_DAEMON_URL` to the authenticated daemon's `/mcp` URL and `HFP_MCP_BEARER_TOKEN` to its control token in a private HFP environment file on the Hermes host (the default is `~/.config/hfp-mcp.env`; override with `HFP_MCP_ENV_FILE`). Copy the phone routing YAML there and set `HFP_MCP_CONFIG` accordingly. The Gemini key is needed only on the daemon host; STT/TTS providers and `ffmpeg` are needed on the Hermes host.
+Use HTTPS or an SSH tunnel between hosts. The router rejects plaintext non-loopback HTTP endpoints. Keep profile data and speech-provider credentials on the Hermes host. For owner controls from a different host/user, set `HFP_MCP_DAEMON_URL` to the authenticated daemon's `/mcp` URL and `HFP_MCP_BEARER_TOKEN` to its control token in a private HFP environment file on the Hermes host (the default is `~/.config/hfp-mcp/.env`; override with `HFP_MCP_ENV_FILE`). Copy the phone routing YAML there and set `HFP_MCP_CONFIG` accordingly. The Gemini key is needed only on the daemon host; STT/TTS providers and `ffmpeg` are needed on the Hermes host.
 
 ## Reinstalling and removing the plugin
 

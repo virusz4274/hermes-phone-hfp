@@ -127,7 +127,7 @@ SERVICE_UID=987654321
 USER_HOME="$INSTALL_USER_HOME"
 USER_CONFIG_DIR="$USER_HOME/.config"
 USER_SYSTEMD_DIR="$USER_CONFIG_DIR/systemd/user"
-USER_ENV_FILE="$USER_CONFIG_DIR/hfp-mcp.env"
+USER_ENV_FILE="$USER_CONFIG_DIR/hfp-mcp/.env"
 USER_STATE_DIR="$USER_HOME/.local/state/hfp-mcp"
 PLUGIN_HOME="$INSTALL_HERMES_HOME"
 HERMES_LAUNCHER=hermes_stub
@@ -154,7 +154,7 @@ runuser() {
 python3() { "$INSTALL_PYTHON" -B "$INSTALL_DISPATCHER" python "$@"; }
 systemctl() { "$INSTALL_PYTHON" -B "$INSTALL_DISPATCHER" systemctl "$@"; }
 hermes_stub() { "$INSTALL_PYTHON" -B "$INSTALL_DISPATCHER" hermes "$@"; }
-install() { mkdir -p "$USER_CONFIG_DIR" "$USER_SYSTEMD_DIR" "$USER_STATE_DIR"; }
+install() { mkdir -p "$USER_CONFIG_DIR" "$USER_CONFIG_DIR/hfp-mcp" "$USER_SYSTEMD_DIR" "$USER_STATE_DIR"; }
 chown() { :; }
 loginctl() { :; }
 sleep() { :; }
@@ -164,7 +164,7 @@ bluetoothctl() { :; }
     def run(*, gateway_active, check_fails, keep_config=False, patch_hermes=False, patch_drift=False):
         protected = []
         if keep_config:
-            for path, text in ((user_home / ".config/hfp-mcp.env", "# Keep daemon settings\nHFP_MCP_CONFIG=/configured/phone.yaml\n"),
+            for path, text in ((user_home / ".config/hfp-mcp/.env", "# Keep daemon settings\nHFP_MCP_CONFIG=/configured/phone.yaml\n"),
                                (hermes_home / ".env", "# Keep provider credentials\nHFP_HERMES_API_KEY=synthetic-secret\n")):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)

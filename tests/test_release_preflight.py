@@ -260,7 +260,7 @@ def test_preserving_host_preflight_requires_shared_management_pin(monkeypatch, t
     monkeypatch.setattr(module, 'config_paths', lambda _: [])
     monkeypatch.setattr(module.os, 'getuid', lambda: 0)
     selected = str(tmp_path / 'management/state.json')
-    daemon = tmp_path / '.config/hfp-mcp.env'
+    daemon = tmp_path / '.config/hfp-mcp/.env'
     hermes_home = tmp_path / 'hermes'
     hermes = hermes_home / '.env'
     for path, label in [(daemon, 'daemon-pin'), (hermes, 'hermes-pin')]:

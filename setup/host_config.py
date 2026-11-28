@@ -19,6 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from setup.runtime import probe_python, validate_fresh
+from setup.config_paths import canonical_environment_path, canonical_routing_path, environment_path
 
 
 def config_paths(home: Path) -> list[Path]:
@@ -30,7 +31,8 @@ def config_paths(home: Path) -> list[Path]:
         home / ".config/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf",
         home / ".config/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua",
         home / ".config/systemd/user/hfp-mcp.service",
-        home / ".config/hfp-mcp.env",
+        canonical_environment_path(home),
+        canonical_routing_path(home),
         home / ".local/state/hfp-mcp/control.token",
     ]
 
@@ -79,6 +81,8 @@ def preflight(repo: Path, user: str, python="/usr/bin/python3", *, keep_config=F
         "setup/host_lifecycle.py",
         "setup/native_lifecycle.py",
         "setup/install_hermes.py",
+        "setup/config_paths.py",
+        "src/hfp_mcp/config_paths.py",
         "scripts/check_hermes.py",
     )
     for name in required:
@@ -91,7 +95,7 @@ def preflight(repo: Path, user: str, python="/usr/bin/python3", *, keep_config=F
             raise ValueError(f"Configuration target must be a regular file: {path}")
     if keep_config:
         from setup.install_hermes import validate_preserved_config
-        env_path = Path(account.pw_dir) / ".config/hfp-mcp.env"
+        env_path = environment_path(home=Path(account.pw_dir))
         validate_preserved_config(hermes_home, service_env=env_path, expected_uid=account.pw_uid)
         selected = os.environ.get("HFP_MCP_MANAGEMENT_FILE")
         protected_envs = [env_path]

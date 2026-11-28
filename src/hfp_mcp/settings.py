@@ -11,6 +11,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from .config import AT_DIAL_TIMEOUT_SECONDS
+from .config_paths import environment_path, routing_path
 from .contracts import normalize_phone_number, validate_mac
 from .security import is_loopback_host, xdg_runtime_path, xdg_state_path
 
@@ -119,7 +120,7 @@ def _load_service_environment(path: Path) -> dict[str, str]:
 
 def service_environment() -> dict[str, str]:
     """Shared CLI/daemon lookup; process variables take precedence."""
-    path = Path(os.getenv("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")).expanduser()
+    path = environment_path()
     return {**_load_service_environment(path), **os.environ}
 
 
@@ -167,14 +168,12 @@ class RuntimeConfig:
             environ is None if include_service_env is None else include_service_env
         )
         if should_load_service_env:
-            env_path = Path(
-                process_env.get("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")
-            ).expanduser()
+            env_path = environment_path(process_env)
             env = {**_load_service_environment(env_path), **process_env}
         else:
             # Explicit mappings are hermetic for tests and embedded callers.
             env = process_env
-        config_path = Path(env.get("HFP_MCP_CONFIG", "~/.config/hfp-mcp/config.yaml")).expanduser()
+        config_path = routing_path(env)
         data = _load_yaml(config_path)
         phone = data.get("phone")
         if phone is None:

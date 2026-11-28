@@ -118,7 +118,7 @@ While that command is running:
 
 The first device requesting pairing claims the enrollment window. Enrollment
 checks that it is a paired HFP phone, marks it trusted, saves its MAC as
-`HFP_PHONE_ADDRESS` in `~/.config/hfp-mcp.env`, and restarts `hfp-mcp.service`.
+`HFP_PHONE_ADDRESS` in `~/.config/hfp-mcp/.env`, and restarts `hfp-mcp.service`.
 Discovery and pairing close when enrollment finishes or its timeout expires.
 The timeout may be set between 30 and 600 seconds.
 
@@ -141,7 +141,12 @@ making outgoing calls and restart the daemon after editing its environment.
 
 ### Phone address and environment
 
-The installer creates `~/.config/hfp-mcp.env` from [the current environment example](../setup/hfp-mcp.env.example).
+The installer creates `~/.config/hfp-mcp/.env` from [the current environment example](../setup/hfp-mcp.env.example).
+The routing file is `~/.config/hfp-mcp/routing.yaml`, so both HFP configuration
+files live in the same private directory. The selected Hermes profile still
+keeps its own `.env` for Hermes settings. Existing layouts are covered by
+[the manual path upgrade](maintenance.md#configuration-paths-and-migration);
+install/update does not move old files automatically.
 
 | Setting | Purpose |
 | --- | --- |
@@ -184,12 +189,12 @@ Hermes PM resolves the portable package with its own dependencies. The daemon-on
 
 ## 4. Configure your first caller route
 
-The Hermes installer automatically selects the routing YAML and writes its absolute path as `HFP_MCP_CONFIG` in both the daemon environment and the selected Hermes profile's `.env`. It preserves an existing path and file. If neither environment specifies a path, it uses `~/.config/hfp-mcp/config.yaml`.
+The Hermes installer automatically selects the routing YAML and writes its absolute path as `HFP_MCP_CONFIG` in both the daemon environment and the selected Hermes profile's `.env`. It preserves existing explicit custom selections and routing contents. A fresh setup uses `~/.config/hfp-mcp/routing.yaml`. Existing installations must complete [the manual path upgrade](maintenance.md#configuration-paths-and-migration) before upgrading; old default paths are not discovered automatically.
 
 If the file is missing, the installer creates a private starter configuration with `numbers: {}` and a commented example. It never grants admin access to the sample number. Open the file printed by the installer:
 
 ```bash
-nano ~/.config/hfp-mcp/config.yaml
+nano ~/.config/hfp-mcp/routing.yaml
 ```
 
 Set `phone.default_region` to your ISO country code (for example, `IN`, `US`, or
@@ -250,7 +255,7 @@ The YAML fields `token_env` and `bridge_token_env` contain **variable names**, n
 
 Generate two separate random secrets of at least 32 characters using your password manager. Edit the existing environment files; do not replace their other settings or put real secrets in the repository.
 
-In `~/.config/hfp-mcp.env`, set or uncomment these keys, editing existing assignments if present:
+In `~/.config/hfp-mcp/.env`, set or uncomment these keys, editing existing assignments if present:
 
 ```dotenv
 HFP_HERMES_API_KEY=<your-hermes-api-secret>
@@ -269,7 +274,7 @@ HFP_HERMES_BRIDGE_KEY=<same-binding-secret-as-the-daemon>
 ```
 
 ```bash
-chmod 600 ~/.config/hfp-mcp.env ~/.hermes/.env
+chmod 600 ~/.config/hfp-mcp/.env ~/.hermes/.env
 ```
 
 The same-user plugin and local CLI read the private HFP environment and control token automatically. For separate hosts/users, explicitly provision the daemon URL and control credential on the Hermes host; see [multiple gateways](phone-routing.md#multiple-gateways).
@@ -286,7 +291,7 @@ Public/receptionist profiles need the stricter configuration in [guest and known
 
 ## 7. Validate and start
 
-For full transcripts, set `HFP_FULL_TRANSCRIPTS=true` in `~/.config/hfp-mcp.env`
+For full transcripts, set `HFP_FULL_TRANSCRIPTS=true` in `~/.config/hfp-mcp/.env`
 before starting/restarting the daemon. This enables private, persistent text
 records with the configured retention period; it does not record raw audio.
 See [transcript access and exports](phone-routing.md#full-call-transcripts-and-timing).

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Breaking:** use `~/.config/hfp-mcp/.env` and `routing.yaml` as the HFP
+  configuration defaults. Existing installations must manually move their files,
+  update HFP environment references and the user service, then restart when idle.
+  There is no automatic migration or legacy fallback; explicit custom path
+  overrides and `--keep-config` preservation remain supported.
 - Add opt-in `install/update --patch-hermes` with remembered maintenance on
   later HFP updates. Pin the bundled repair to tested Hermes bytes, preserve
   unrelated edits/stashes, verify exact identity through canonical execution

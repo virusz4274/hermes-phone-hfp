@@ -215,9 +215,14 @@ A plugin backup does not roll back dependencies or external actions. Inspect
 
 ## Editing configuration
 
-Keep caller routes and permissions in `~/.config/hfp-mcp/config.yaml`, and credentials/provider settings in `~/.config/hfp-mcp.env` and the selected Hermes profile's `.env`. Use the single [routing example](../setup/phone.example.yaml) and [environment example](../setup/hfp-mcp.env.example) as references; merge changes into your existing files.
+Keep caller routes and permissions in `~/.config/hfp-mcp/routing.yaml`, and credentials/provider settings in `~/.config/hfp-mcp/.env` and the selected Hermes profile's `.env`. Use the single [routing example](../setup/phone.example.yaml) and [environment example](../setup/hfp-mcp.env.example) as references; merge changes into your existing files.
 
-Keep optional environment settings commented out with their explanations so they remain easy to configure later. If a key is already active, edit it in place instead of adding a second assignment. Existing installations retain their environment files during updates; installers do not automatically refresh all comments or add every optional example. Copy missing commented options from the current example as needed, preserving active values and credentials. Keep private files at mode `0600` and [back them up](#backups) before editing.
+Both HFP files belong in the private `~/.config/hfp-mcp/` directory. The
+`routing.yaml` name describes its main purpose; existing `server`, `bluetooth`
+and `privacy` sections remain supported in the same YAML. The filename change
+does not require converting its contents or moving those sections into `.env`.
+
+Keep optional environment settings commented out with their explanations so they remain easy to configure later. If a key is already active, edit it in place instead of adding a second assignment. Updates preserve existing setting and credential values; the path upgrade below is manual. Installers do not automatically refresh all comments or add every optional example. Copy missing commented options from the current example as needed. Keep private files at mode `0600` and [back them up](#backups) before editing.
 
 Comment-only edits need no service restart. After changing active values, restart the affected daemon/Hermes gateways when calls and background tasks are idle. Validate routing with `hfp-mcp route validate`, then use `hfp-mcp phone status` and `hfp-mcp doctor` to check readiness.
 
@@ -226,6 +231,80 @@ Hermes gateway: both keep routing configuration in memory. Restarting only the
 daemon can leave the gateway rejecting caller bindings with `caller route
 mismatch`. Use `hermes gateway restart` for the appropriate Hermes home/profile
 and let its activity guard finish or refuse active work before retrying calls.
+
+### Configuration paths and migration
+
+The standard layout is:
+
+```text
+~/.config/hfp-mcp/
+  .env          # Private credentials and daemon settings
+  routing.yaml  # Caller routes, policies and other supported YAML settings
+```
+
+**This is a breaking path change.** The runtime uses the new defaults only.
+Install/update does not move old files, rewrite old service paths or fall back to
+the former defaults. Explicit `HFP_MCP_ENV_FILE` and `HFP_MCP_CONFIG` overrides
+remain supported for custom locations.
+
+Before upgrading an installation using the old layout:
+
+1. Back up the old environment and routing files, the HFP user service, and each
+   affected Hermes profile's `.env`; see [backups](#backups). Wait until calls
+   and background work are idle. Stop each affected gateway through its normal
+   Hermes activity guard, then stop the HFP daemon. For the default home:
+
+   ```bash
+   hermes gateway stop
+   systemctl --user stop hfp-mcp.service
+   ```
+
+2. Move the two files. Check that the destination files do not already contain
+   another configuration; the commands below do not overwrite them.
+
+   ```bash
+   install -d -m 700 ~/.config/hfp-mcp
+   mv -n -- ~/.config/hfp-mcp.env ~/.config/hfp-mcp/.env
+   mv -n -- ~/.config/hfp-mcp/config.yaml ~/.config/hfp-mcp/routing.yaml
+   chmod 600 ~/.config/hfp-mcp/.env ~/.config/hfp-mcp/routing.yaml
+   ```
+
+3. In the moved daemon `.env` and each affected Hermes profile's `.env`, set
+   `HFP_MCP_CONFIG` to the same absolute `routing.yaml` path. Update any explicit
+   `HFP_MCP_ENV_FILE` selection to the moved `.env`. Keep all other credentials,
+   caller routes and profile settings.
+4. In `~/.config/systemd/user/hfp-mcp.service`, change the environment-file line
+   to `EnvironmentFile=-%h/.config/hfp-mcp/.env`, preserving the rest of the unit.
+   From the recorded HFP source checkout, pull the new source with
+   `git pull --ff-only` before running the preview: `update --check` does not
+   fetch, and the old source still expects the old paths. Reload the unit and
+   update the matched HFP components. The temporary exports
+   below let the previously installed code find the moved files during the
+   transition; the new defaults do not need them after the update.
+
+   ```bash
+   systemctl --user daemon-reload
+   export HFP_MCP_ENV_FILE="$HOME/.config/hfp-mcp/.env"
+   export HFP_MCP_CONFIG="$HOME/.config/hfp-mcp/routing.yaml"
+   hfp-mcp update --keep-config --check
+   hfp-mcp update --keep-config
+   unset HFP_MCP_ENV_FILE HFP_MCP_CONFIG
+   ```
+
+   `--keep-config` requires already-consistent existing files; it preserves those
+   files and does not perform this migration.
+5. Start each previously running Hermes gateway with its appropriate home/profile
+   and start the daemon. For the default home:
+
+   ```bash
+   hermes gateway start
+   systemctl --user start hfp-mcp.service
+   hfp-mcp route validate
+   hfp-mcp doctor
+   ```
+
+The selected Hermes home's own `config.yaml` keeps its name. Only the HFP routing
+file is renamed; the YAML schema and shared Hermes settings are unchanged.
 
 ## Branches and package versions
 
@@ -285,7 +364,7 @@ Manual backups can be kept in this checkout's `.local-backups/`, which is exclud
 
 Before removing data, retain the files you need:
 
-- `~/.config/hfp-mcp.env` and `~/.config/hfp-mcp/config.yaml` for daemon configuration and credentials.
+- `~/.config/hfp-mcp/.env` and `~/.config/hfp-mcp/routing.yaml` for daemon configuration and credentials.
 - `~/.local/state/hfp-mcp/` for the control token, call records and action state.
 - The selected Hermes home's `config.yaml`, `.env`, `plugins/hfp-phone/` and `hfp-phone/` directory.
 - The adjacent key file with `callers.sqlite3`, so restored caller IDs still match their notes.

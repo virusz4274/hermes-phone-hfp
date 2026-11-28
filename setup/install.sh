@@ -41,7 +41,7 @@ SERVICE_UID="$(id -u "$SERVICE_USER")"
 SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
 USER_CONFIG_DIR="$USER_HOME/.config"
 USER_SYSTEMD_DIR="$USER_CONFIG_DIR/systemd/user"
-USER_ENV_FILE="$USER_CONFIG_DIR/hfp-mcp.env"
+USER_ENV_FILE="$USER_CONFIG_DIR/hfp-mcp/.env"
 USER_STATE_DIR="$USER_HOME/.local/state/hfp-mcp"
 USER_RUN=(runuser -u "$SERVICE_USER" -- env HOME="$USER_HOME" PATH="$USER_HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$SERVICE_UID" PYTHONDONTWRITEBYTECODE=1)
 if [ "$(id -u)" -ne 0 ]; then
@@ -158,7 +158,7 @@ CANDIDATE="$("${USER_RUN[@]}" python3 "$SCRIPT_DIR/runtime.py" "${PREPARE_ARGS[@
 
 echo "==> Installing private service configuration"
 install -d -m 700 -o "$SERVICE_USER" -g "$SERVICE_GROUP" \
-    "$USER_CONFIG_DIR" "$USER_SYSTEMD_DIR" "$USER_STATE_DIR"
+    "$USER_CONFIG_DIR" "$USER_SYSTEMD_DIR" "$USER_STATE_DIR" "$(dirname "$USER_ENV_FILE")"
 REPO_DIR_ESCAPED="$(printf '%s' "$REPO_DIR" | sed 's/[#&]/\\&/g')"
 sed "s#__REPO_DIR__#$REPO_DIR_ESCAPED#g" "$SCRIPT_DIR/hfp-mcp.service" \
     > "$USER_SYSTEMD_DIR/hfp-mcp.service"

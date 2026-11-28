@@ -25,6 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from setup import runtime
+from setup.config_paths import canonical_environment_path, canonical_routing_path, environment_path
 from setup.install_hermes import managed_script_command
 
 PLUGIN_NAMES = {"hfp-phone", "hfp-call-awareness"}
@@ -230,14 +231,14 @@ def discover(repo, home, *, keep_config=False):
         homes += [p for p in sorted((home / "profiles").iterdir()) if not p.name.startswith(".")
                   and ((p / "hfp-phone").exists() or any((p / "plugins" / name).exists() for name in PLUGIN_NAMES)
                        or any((p / "plugins").glob("hfp-phone.backup-*")))]
-    expected_config = config_root / "hfp-mcp/config.yaml"
-    service_env = config_root / "hfp-mcp.env"
-    if os.environ.get("HFP_MCP_ENV_FILE") and Path(os.environ["HFP_MCP_ENV_FILE"]).expanduser() != service_env:
+    expected_config = canonical_routing_path()
+    service_env = environment_path()
+    if service_env != canonical_environment_path():
         raise ValueError("Custom HFP_MCP_ENV_FILE requires manual ownership review; reset supports the standard layout")
     daemon_values = env_values(service_env)
     for selected in (daemon_values.get("HFP_MCP_CONFIG"), os.environ.get("HFP_MCP_CONFIG")):
         if selected and Path(selected).expanduser() != expected_config:
-            raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports ~/.config/hfp-mcp/config.yaml")
+            raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports the standard routing layout")
     configured_states = [daemon_values, os.environ]
     for profile in homes:
         safe_path(profile)
@@ -249,7 +250,7 @@ def discover(repo, home, *, keep_config=False):
         configured_states.append(values)
         for selected in (values.get("HFP_MCP_CONFIG"), daemon_values.get("HFP_MCP_CONFIG"), os.environ.get("HFP_MCP_CONFIG")):
             if selected and Path(selected).expanduser() != expected_config:
-                raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports ~/.config/hfp-mcp/config.yaml")
+                raise ValueError("Custom/shared phone YAML requires manual ownership review; reset supports the standard routing layout")
         plan["env_files"].append({"path": str(env_file), "identity": identity(env_file)})
         for relative in ("hfp-phone", "hfp-phone-backups"):
             add_path(plan, profile / relative)
@@ -274,17 +275,16 @@ def discover(repo, home, *, keep_config=False):
         # Configuration may contain operator-supplied credential files as well
         # as routing. Keep that dedicated tree, but discard the known retained
         # profile snapshots created by a previous uninstall.
-        for path in (config_root / "hfp-mcp", service_env):
-            safe_path(path)
-            if path.exists():
-                plan["preserved"].append(str(path))
+        path = safe_path(config_root / "hfp-mcp")
+        if path.exists():
+            plan["preserved"].append(str(path))
         add_path(plan, config_root / "hfp-mcp/retained-profiles")
         state = safe_path(state_root / "hfp-mcp")
         plan["retained_state"] = {"path": str(state), "identity": identity(state)}
         _state_children(plan)
         add_path(plan, runtime_root / "hfp-mcp")
     else:
-        for path in (config_root / "hfp-mcp", service_env, state_root / "hfp-mcp", runtime_root / "hfp-mcp"):
+        for path in (config_root / "hfp-mcp", state_root / "hfp-mcp", runtime_root / "hfp-mcp"):
             add_path(plan, path)
     unit = config_root / "systemd/user/hfp-mcp.service"
     plan["unit"] = str(unit)

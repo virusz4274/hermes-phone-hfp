@@ -11,10 +11,16 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from setup.config_paths import environment_path, routing_path
 
 
 def managed_script_command(launcher, script: Path, arguments, *, env):
@@ -62,7 +68,7 @@ def validate_preserved_config(home=None, *, phone_config=None, service_env=None,
             raise ValueError("--keep-config requires readable UTF-8 configuration files") from None
         return path, text
 
-    service_env = service_env or os.getenv("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")
+    service_env = service_env or environment_path()
     files = [existing(service_env, private=True)]
     if home is not None:
         home = Path(home).expanduser()
@@ -115,7 +121,7 @@ def configure_phone(home: Path, example: Path, *, phone_config=None, service_env
     if not (home / "config.yaml").is_file():
         raise ValueError("Choose an existing Hermes home")
     service_env = (
-        Path(service_env or os.getenv("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env"))
+        Path(service_env or environment_path())
         .expanduser()
         .resolve()
     )
@@ -156,7 +162,7 @@ def configure_phone(home: Path, example: Path, *, phone_config=None, service_env
     selected = (
         Path(phone_config).expanduser().resolve()
         if phone_config
-        else next(iter(candidates), Path.home() / ".config/hfp-mcp/config.yaml")
+        else (next(iter(candidates)) if candidates else routing_path())
     )
     if any(char in str(selected) for char in ("\n", "\r", "\x00")):
         raise ValueError("Invalid routing path")
@@ -450,7 +456,7 @@ def main():
     parser.add_argument(
         "--phone-config",
         type=Path,
-        help="Routing YAML path; defaults to an existing setting or ~/.config/hfp-mcp/config.yaml",
+        help="Routing YAML path; defaults to an existing setting or ~/.config/hfp-mcp/routing.yaml",
     )
     args = parser.parse_args()
     if args.python:

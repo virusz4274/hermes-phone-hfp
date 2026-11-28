@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=-%h/.config/hfp-mcp.env
+EnvironmentFile=-%h/.config/hfp-mcp/.env
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONNOUSERSITE=1
 UMask=0077

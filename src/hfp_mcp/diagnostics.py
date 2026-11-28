@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .config import HFP_AG_UUID
+from .config_paths import environment_path
 from .enrollment import (
     close_gate,
     enrollment_candidate,
@@ -131,7 +132,7 @@ def run_doctor(
         )
     )
     checks.append(_permission_check(config.bearer_token_file, required=False))
-    env_file = Path(os.getenv("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")).expanduser()
+    env_file = environment_path()
     if env_file.exists():
         checks.append(_permission_check(env_file, required=True))
 
@@ -328,6 +329,7 @@ def enroll_main(argv: Sequence[str] | None = None) -> int:
 def _enroll(args, *, parser) -> int:
     if args.timeout < 30 or args.timeout > 600:
         parser.error("--timeout must be between 30 and 600 seconds")
+    env_path = environment_path()
     if not shutil.which("bluetoothctl"):
         print("bluetoothctl is not installed", file=sys.stderr)
         return 1
@@ -381,9 +383,6 @@ def _enroll(args, *, parser) -> int:
     if not trust_ok:
         print(trust_detail or f"could not trust {selected_phone}", file=sys.stderr)
         return 1
-    env_path = Path(
-        os.environ.get("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")
-    ).expanduser()
     set_phone_in_service_env(env_path, selected_phone)
     restart_ok, restart_detail = _command_ok(
         "systemctl", "--user", "restart", "hfp-mcp.service"

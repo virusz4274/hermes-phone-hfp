@@ -363,8 +363,8 @@ def test_gate_location_is_pinned_in_launcher_despite_other_process_xdg(checkout,
 
 
 def test_sync_pins_same_private_gate_without_changing_provider_settings(checkout, private_home, tmp_path):
-    daemon = private_home / ".config/hfp-mcp.env"
-    daemon.parent.mkdir()
+    daemon = private_home / ".config/hfp-mcp/.env"
+    daemon.parent.mkdir(parents=True)
     daemon.write_text("HFP_MCP_BEARER_TOKEN=keep-control\nOTHER_SETTING=keep\n")
     hermes = private_home / "hermes"
     hermes.mkdir()

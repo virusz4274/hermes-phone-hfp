@@ -20,7 +20,7 @@ spec.loader.exec_module(installer)
 @pytest.fixture(autouse=True)
 def isolated_config_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("HFP_MCP_ENV_FILE", str(tmp_path / ".config/hfp-mcp.env"))
+    monkeypatch.setenv("HFP_MCP_ENV_FILE", str(tmp_path / ".config/hfp-mcp/.env"))
     monkeypatch.delenv("HFP_MCP_CONFIG", raising=False)
 
 
@@ -233,6 +233,38 @@ def test_path_setup_creates_no_caller_grants_and_preserves_credentials(tmp_path)
     assert all(p.stat().st_mode & 0o077 == 0 for p in before)
 
 
+def test_fresh_path_setup_uses_one_hfp_configuration_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv("HFP_MCP_ENV_FILE")
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: existing\n")
+    example = Path(__file__).resolve().parents[1] / "setup/phone.example.yaml"
+
+    selected = installer.configure_phone(home, example)
+
+    assert selected == tmp_path / ".config/hfp-mcp/routing.yaml"
+    daemon = tmp_path / ".config/hfp-mcp/.env"
+    assert daemon.is_file()
+    assert f'HFP_MCP_CONFIG="{selected}"' in daemon.read_text()
+    assert yaml.safe_load(selected.read_text())["phone"]["numbers"] == {}
+
+
+def test_path_setup_preserves_existing_routing_without_grant_or_content_changes(tmp_path, monkeypatch):
+    monkeypatch.delenv("HFP_MCP_ENV_FILE")
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: existing\n")
+    routing = tmp_path / ".config/hfp-mcp/routing.yaml"
+    routing.parent.mkdir(parents=True)
+    routing.write_text("# Preserve operator formatting\nphone: {version: 1, numbers: {}}\n")
+    original = routing.read_bytes(), routing.stat().st_ino, routing.stat().st_mtime_ns
+    example = Path(__file__).resolve().parents[1] / "setup/phone.example.yaml"
+
+    assert installer.configure_phone(home, example) == routing
+
+    assert (routing.read_bytes(), routing.stat().st_ino, routing.stat().st_mtime_ns) == original
+
+
 def test_path_setup_respects_custom_yaml_and_rejects_conflicting_paths(tmp_path):
     home = tmp_path / "hermes"
     home.mkdir()
@@ -265,8 +297,8 @@ def preserved_config(tmp_path):
     (home / "config.yaml").write_text("model: existing\n")
     routing = tmp_path / "routing with spaces.yaml"
     routing.write_text("# operator routing\nphone:\n  version: 1\n  numbers: {}\n")
-    service = tmp_path / ".config/hfp-mcp.env"
-    service.parent.mkdir()
+    service = tmp_path / ".config/hfp-mcp/.env"
+    service.parent.mkdir(parents=True)
     service.write_bytes((
         '# operator comment\r\nHFP_MCP_CONFIG="' + str(routing) + '" # keep\r\n'
         'HFP_MCP_BEARER_TOKEN="' + 'c' * 40 + '"\r\n'

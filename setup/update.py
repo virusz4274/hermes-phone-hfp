@@ -93,7 +93,8 @@ def validate_preservation(record, keep_config):
     recorded = record.get("management_file")
     if recorded is not None and str(management.gate._safe(recorded)) != selected:
         raise ValueError("Preserved environments must select the recorded management file")
-    service_env = Path.home() / ".config/hfp-mcp.env"
+    from setup.config_paths import environment_path
+    service_env = environment_path()
     home = record.get("hermes_home")
     homes = [Path(home)] if home is not None else []
     if home is not None:

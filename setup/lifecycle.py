@@ -208,7 +208,7 @@ def _keep_data(path, plan):
     path = Path(path)
     config = Path.home() / ".config"
     state_root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
-    kept = {config / "hfp-mcp", config / "hfp-mcp.env", state_root / "hfp-mcp"}
+    kept = {config / "hfp-mcp", state_root / "hfp-mcp"}
     kept.update(Path(info["home"]) / name for info in plan["profiles"] for name in ("hfp-phone", "hfp-phone-backups"))
     return path in kept
 

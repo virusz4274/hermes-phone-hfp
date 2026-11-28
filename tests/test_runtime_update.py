@@ -308,10 +308,10 @@ def preserved_update_files(deployment, monkeypatch):
     repo, home, old, _, _, _ = deployment
     monkeypatch.delenv("HFP_MCP_CONFIG", raising=False)
     monkeypatch.delenv("HFP_MCP_ENV_FILE", raising=False)
-    routing = Path.home() / ".config/hfp-mcp/config.yaml"
+    routing = Path.home() / ".config/hfp-mcp/routing.yaml"
     routing.parent.mkdir(parents=True)
     routing.write_text("# Preserve routing formatting\nphone: {version: 1}\n")
-    daemon = Path.home() / ".config/hfp-mcp.env"
+    daemon = Path.home() / ".config/hfp-mcp/.env"
     pin = str(management.state_path())
     content = f"HFP_MCP_CONFIG='{routing}'\nHFP_MCP_MANAGEMENT_FILE='{pin}'\n"
     daemon.write_text("# Existing service settings\n" + content)
@@ -349,7 +349,7 @@ def test_keep_config_update_refuses_inconsistent_settings_before_mutations(deplo
     if invalid == "pin":
         (home / ".env").write_text((home / ".env").read_text().replace("state.json", "other-state.json"))
     else:
-        (home / ".env").write_text((home / ".env").read_text().replace("config.yaml", "different.yaml"))
+        (home / ".env").write_text((home / ".env").read_text().replace("routing.yaml", "different.yaml"))
     original = {path: path.read_bytes() for path in files}
     with pytest.raises(ValueError, match="management file|routing paths"):
         update.perform_update(repo, keep_config=True)

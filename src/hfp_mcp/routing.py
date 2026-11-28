@@ -10,6 +10,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from .contracts import normalize_phone_number
+from .config_paths import routing_path
 from .settings import _bool, _load_yaml, _region, service_environment
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -124,7 +125,7 @@ class RoutingConfig:
     def load(cls, path: Path | None = None) -> "RoutingConfig":
         explicit = path is not None
         env = service_environment()
-        path = Path(path if explicit else env.get("HFP_MCP_CONFIG", "~/.config/hfp-mcp/config.yaml")).expanduser()
+        path = Path(path).expanduser() if explicit else routing_path(env)
         root = _load_yaml(path, required=explicit)
         bluetooth = root.get("bluetooth")
         if not isinstance(bluetooth, dict):
