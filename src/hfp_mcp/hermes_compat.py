@@ -6,6 +6,10 @@ import importlib
 import shutil
 
 
+class RunIdentityUnavailable(PermissionError):
+    """An exact accessor failed, rather than reporting no active API request."""
+
+
 def run_identity_readiness() -> dict:
     """Inspect exact admitted-request accessors without starting an execution.
 
@@ -28,25 +32,36 @@ def run_identity_readiness() -> dict:
 
 def current_run_id() -> str:
     """Read execution identity, never the latest run for a conversation route."""
+    def admitted(value):
+        if value is None:
+            raise PermissionError('API execution has no admitted run identity')
+        if not isinstance(value, str) or not value:
+            raise RunIdentityUnavailable('API execution has malformed admitted run identity')
+        return value
+
+    def read(getter):
+        try:
+            return getter()
+        except Exception as exc:
+            raise RunIdentityUnavailable('API execution identity is unavailable') from exc
+
     try:
         from gateway.session_api_turn import current_api_request_id
     except ImportError:
         pass
     else:
-        request_id = current_api_request_id()
-        if request_id is not None:
-            return request_id
+        # Presence of the exact accessor opts into its authority contract.
+        # A missing execution must not fall back to a reusable approval route.
+        return admitted(read(current_api_request_id))
     try:
         from gateway.session_api_turn import api_execution, current_api_run_id
     except ImportError:
         # Older direct Runs execution used its run ID as the approval key.
         pass
     else:
-        if api_execution.get() is not None:
-            run_id = current_api_run_id()
-            if not run_id:
-                raise PermissionError('API execution has no admitted run identity')
-            return run_id
+        if read(api_execution.get) is not None:
+            return admitted(read(current_api_run_id))
+        raise PermissionError('API execution has no admitted run identity')
     from tools.approval_context import get_current_session_key
     return get_current_session_key()
 
