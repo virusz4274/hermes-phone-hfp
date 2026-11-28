@@ -7,7 +7,7 @@ establish support for every Bluetooth adapter or handset.
 | --- | --- | --- |
 | Daemon Python | 3.11–3.13 | Host-based venv with matching distro D-Bus/GLib bindings; updates retain the recorded interpreter unless `--python` is explicit |
 | Portable plugin Python | 3.11–3.14 | Package checks cover 3.13/3.14; local validation includes fresh Python 3.14 installation |
-| Hermes | `c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` (`v0.23.4` main) | Typed persistence, native scheduling and isolated foreground execution verified in a managed runtime; exact admitted-run accessor remains unavailable |
+| Hermes | `c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` (`v0.23.4` main) | Stock: persistence, scheduling and isolated foreground execution verified. Optional pinned patch: exact canonical identity and dependent task/follow-up authorization verified without models |
 | MCP SDK | 1.x, >=1.27 | Daemon extra only; MCP 2 renamed FastMCP and is not a daemon target |
 | Bluetooth host | Debian-family Linux, systemd; Raspberry Pi OS Bookworm/Trixie | Installer targets; fresh-machine validation is required on each platform |
 | Phone / Bluetooth controller | HFP Audio Gateway + SCO over HCI | No universal handset/adapter claim; publish results with model and OS versions |
@@ -77,11 +77,11 @@ after hangup. Upgrade the daemon and plugin together.
 
 ### Deferred run identity
 
-The current Hermes target has no accessor for the exact admitted Runs request.
+The stock Hermes target has no accessor for the exact admitted Runs request.
 The provider `api_request_id` and reusable approval route identify different
 things and cannot authorize a phone task. Run identity work is tracked as
-`COMPAT-02` in [the implementation backlog](implementation-backlog.yaml), deferred
-until the other compatibility work is complete.
+`COMPAT-02` in [the implementation backlog](implementation-backlog.yaml) now tracks
+adoption of an upstream accessor and eventual retirement of the bundled repair.
 
 With that accessor unavailable:
 
@@ -105,11 +105,30 @@ The bridge advertises `conversation_sessions` and `foreground_phone_requests` in
 `readiness.run_identity` reports the missing interface explicitly. A missing or
 unknown identity capability never enables the dependent background/classic tools.
 
-Installation does not patch Hermes core. The old companion run-identity patch is
-historical material, not a requirement for these supported conversation/storage
-features, and is not applied automatically. Existing exact-accessor support is
-retained for compatible runtimes; its presence does not make the current target's
-missing identity verification pass.
+### Optional exact identity repair
+
+`hfp-mcp install --patch-hermes --hermes-home /path/to/home` or
+`hfp-mcp update --patch-hermes` opts in to the current bundled repair. Default
+installation remains unpatched. The supported repair adds the public
+`current_api_request_id()` accessor and binds it only from the canonical API
+principal's committed admission. Model metadata and approval routing never
+become execution identity.
+
+The installer pins the revision and both target files' full hashes, uses Hermes's
+own checkout update lock, and refuses overlapping edits or unsupported targets.
+Before restarting services, it requires real canonical admission, plugin hook,
+worker/delegate/compression, concurrent caller, revocation and cancellation
+checks to pass. The same proof exercises registered parallel/background task
+admission and narrowly scoped follow-up decisions. No models or external actions
+run in these checks. Missing identity cannot pass as a skip in patched mode.
+
+Successful repair makes the identity-dependent capabilities available, subject
+to caller policies, opt-ins and remaining voice/provider prerequisites. It does
+not establish speech quality or real-call acceptance. The opt-in is remembered
+outside the daemon environment, so subsequent HFP updates validate/maintain it
+without another flag. Reset/uninstall reverses only exact HFP-owned bytes;
+external/upstream accessors and unrelated edits/stashes remain untouched. See
+[maintenance](maintenance.md#optional-hermes-run-identity-patch).
 
 Before changing Hermes revisions, rerun
 `python3 scripts/check_hermes.py --hermes /path/to/hermes`. It bootstraps the

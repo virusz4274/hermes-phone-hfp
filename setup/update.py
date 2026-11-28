@@ -111,19 +111,37 @@ def validate_preservation(record, keep_config):
             raise ValueError("Preserved environments must already select this installation's management file")
 
 
-def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None, keep_config=False):
+def patch_plan(record, enabled):
+    """Resolve remembered opt-in before any update journals or builds change."""
+    from setup import hermes_patch, management
+    if enabled and not record.get("hermes_home"):
+        raise ValueError("--patch-hermes requires a local Hermes installation")
+    selected = (hermes_patch.plan(record["hermes_home"], record["hermes_launcher"], enable=enabled)
+                if record.get("hermes_home") else None)
+    pending = ((management.read_state() or {}).get("operation") or {})
+    if (pending.get("action") == "update" and "patch_hermes" in pending
+            and pending["patch_hermes"] != bool(selected)):
+        raise ValueError("Retry the unfinished update with the same --patch-hermes choice")
+    return selected
+
+
+def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None, keep_config=False, patch_hermes=False):
     if check:
         previous, record, info = preflight(repo, python, check_runtime=True)
         validate_preservation(record, keep_config)
+        selected_patch = patch_plan(record, patch_hermes)
         # No lock creation, Hermes bootstrap, pip/build calls, or service mutations.
         print(f"Ready to prepare a new {runtime.PYTHON_RANGE} daemon venv with {info['base_python']}")
         print(f"Extras: {', '.join(record['extras'])}; Hermes home: {record['hermes_home'] or 'none'}")
+        if selected_patch:
+            print("Hermes run-identity patch selected; application and native verification require the guarded update")
         return
     from setup import management, lifecycle
     with runtime.update_lock(repo, inherited_fd=inherited_lock_fd):
         # Re-read under the lock in case another updater changed the selection.
         previous, record, info = preflight(repo, python)
         validate_preservation(record, keep_config)
+        selected_patch = patch_plan(record, patch_hermes)
         daemon_active = runtime.service_state(runtime.DAEMON_UNIT)
         gateway_active = bool(record["hermes_home"]) and runtime.service_state(runtime.GATEWAY_UNIT)
         management.validate_launcher(repo)
@@ -144,6 +162,7 @@ def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None, ke
         prepared = management.prepare_installation(repo, record)
         prepared["operation"].setdefault("previous_services", {"daemon": daemon_active, "gateway": gateway_active})
         prepared["operation"]["keep_config"] = keep_config
+        prepared["operation"]["patch_hermes"] = bool(selected_patch)
         management.write_state(prepared)
         operation_id = prepared["operation"]["id"]
         if not keep_config:
@@ -194,11 +213,17 @@ def perform_update(repo, *, python=None, check=False, inherited_lock_fd=None, ke
                 ], env=hermes_env(record), timeout=1800)
                 # New source can add portable dependencies. PM must publish
                 # those before source compatibility checks import the package.
-                runtime.run([
-                    info["base_python"], "-B", repo / "scripts/check_hermes.py",
-                    "--hermes", record["hermes_launcher"],
-                ], env=hermes_env(record), timeout=150)
+                if selected_patch:
+                    from setup import hermes_patch as patch_manager
+                    selected_patch = patch_manager.apply_and_verify(repo, selected_patch)
+                else:
+                    runtime.run([
+                        info["base_python"], "-B", repo / "scripts/check_hermes.py",
+                        "--hermes", record["hermes_launcher"],
+                    ], env=hermes_env(record), timeout=150)
             runtime.activate(repo, candidate)
+            if selected_patch:
+                patch_manager.verify_current(selected_patch)
             if restart_gateway:
                 runtime.run([record["hermes_launcher"], "gateway", "start"], env=hermes_env(record), timeout=120)
             if restart_daemon:

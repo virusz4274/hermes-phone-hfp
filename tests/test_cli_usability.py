@@ -21,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize(("arguments", "options"), [
     (["--help"], ["status", "install", "enable", "disable", "restart", "update", "reset", "uninstall", "doctor"]),
     (["doctor", "--help"], ["--json", "--offline", "--hermes-home"]),
-    (["install", "--help"], ["--with-gemini", "--python", "--hermes-home", "--hermes", "--check", "--keep-config"]),
-    (["update", "--help"], ["--check", "--no-pull", "--python", "--keep-config"]),
+    (["install", "--help"], ["--with-gemini", "--python", "--hermes-home", "--hermes", "--check", "--keep-config", "--patch-hermes"]),
+    (["update", "--help"], ["--check", "--no-pull", "--python", "--keep-config", "--patch-hermes"]),
     (["reset", "--help"], ["--check", "--apply", "--hermes-home", "--keep-config"]),
     (["uninstall", "--help"], ["--check", "--apply", "--purge"]),
     (["phone", "--help"], ["--human", "--json", "--request-id"]),

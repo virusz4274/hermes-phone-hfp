@@ -109,6 +109,10 @@ def install(repo, args):
         command.append("--with-gemini")
     if getattr(args, "keep_config", False):
         command.append("--keep-config")
+    if getattr(args, "patch_hermes", False):
+        if args.hermes_home is None:
+            raise ValueError("--patch-hermes requires --hermes-home")
+        command.append("--patch-hermes")
     if args.hermes_home is not None:
         launcher = shutil.which(str(Path(args.hermes).expanduser()))
         if not launcher:
@@ -140,6 +144,8 @@ def install(repo, args):
 def update_command(repo, args, argv):
     from setup import git_update, management, runtime, update
     preservation = {"keep_config": True} if getattr(args, "keep_config", False) else {}
+    if getattr(args, "patch_hermes", False):
+        preservation["patch_hermes"] = True
     resume = os.environ.pop(RESUME_ENV, None)
     if resume is not None:
         try:

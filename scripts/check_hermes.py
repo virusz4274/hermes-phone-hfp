@@ -67,7 +67,7 @@ async def exercise_cron_profile_isolation(home):
     assert get_hermes_home() == home
 
 
-async def exercise():
+async def exercise(*, require_run_identity=False):
     # All provider/network attempts must fail; this test uses only in-process HTTP.
     def no_network(*args, **kwargs):
         raise AssertionError(
@@ -177,6 +177,8 @@ async def exercise():
     bridge_capabilities = json.loads(response.text)
     assert bridge_capabilities["conversation_sessions"]
     identity = run_identity_readiness()
+    if require_run_identity and not identity["available"]:
+        raise AssertionError("Exact admitted-run identity was required but is unavailable")
     assert bridge_capabilities["readiness"]["run_identity"] == identity
     assert bridge_capabilities["parallel_phone_tasks"] is identity["available"]
     assert bridge_capabilities["in_call_delegation"] is identity["available"]
@@ -332,7 +334,8 @@ async def exercise():
     assert decision and decision["action"] == "block", decision
     store.revoke("hfp-test")
     assert bridge.before_tool(session_id=root, tool_name="terminal")["action"] == "block"
-    print("SKIP: exact admitted-run accessor for parallel/background tasks and follow-up decisions; isolated foreground requests are verified separately below")
+    if not identity["available"]:
+        print("SKIP: exact admitted-run accessor for parallel/background tasks and follow-up decisions; isolated foreground requests are verified separately below")
 
     from persistence.conversation.messages import NewMessage
     from persistence.conversation.lineage import CompressionChild
@@ -359,6 +362,9 @@ async def exercise():
     hermes_sessions.remove(store, root)
     with hermes_sessions.native_db(store, read_only=True) as db:
         assert db.sessions.get(root) is None and db.sessions.get(child) is None
+    if identity["available"]:
+        await runpy.run_path(str(Path(__file__).with_name("check_run_identity.py")))["exercise"](
+            home, bridge, adapter, app)
     if hasattr(bridge, "tasks"):
         bridge.tasks.capacity.db.close()
     # Real native reminder-store/firing-lock integration, with no scheduler or delivery.
@@ -385,7 +391,9 @@ async def exercise():
         home, bridge, adapter, app)
     store.close()
     print(
-        "PASS: native plugin/auth/persistence/session APIs, unauthorized identity refusal before tools/LLM, isolated foreground requests, non-Telegram default resolution, linked reminder/callback creation/move/cancel, notification claims, separate outcome reporting, reminder read-back and concurrent/nested profile job/execution isolation; no calls or messages sent. Exact identity for parallel/background tasks remains deferred."
+        "PASS: native plugin/auth/persistence/session APIs, unauthorized identity refusal before tools/LLM, isolated foreground requests, non-Telegram default resolution, linked reminder/callback creation/move/cancel, notification claims, separate outcome reporting, reminder read-back and concurrent/nested profile job/execution isolation; no calls or messages sent. "
+        + ("Exact admitted-run identity verified on canonical execution."
+           if identity["available"] else "Exact identity for parallel/background tasks remains deferred.")
     )
 
 
@@ -393,6 +401,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-root", type=Path)
     parser.add_argument("--hermes", help="Use the installed managed Hermes launcher")
+    parser.add_argument("--require-run-identity", action="store_true",
+                        help="Require real canonical exact-run verification instead of an unavailable-identity skip")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--child-home", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -417,7 +427,7 @@ def main():
         from hermes_constants import set_hermes_home_override
         set_hermes_home_override(home)
         os.chdir(home)
-        asyncio.run(exercise())
+        asyncio.run(exercise(require_run_identity=args.require_run_identity))
         return
     if not args.hermes and (not args.hermes_root or not (args.hermes_root / "persistence_assembly.py").is_file()):
         parser.error("provide --hermes launcher or --hermes-root source checkout")
@@ -431,6 +441,8 @@ def main():
         if os.environ.get("HERMES_HOME"):
             env["HERMES_HOME"] = os.environ["HERMES_HOME"]
         arguments = ["--child", "--child-home", directory]
+        if args.require_run_identity:
+            arguments.append("--require-run-identity")
         if args.hermes_root:
             arguments += ["--hermes-root", str(args.hermes_root.resolve())]
         if args.hermes:

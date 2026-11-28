@@ -570,6 +570,27 @@ items:
     phone tasks, in-call delegation and automatic agent follow-up decisions remain unavailable.
   - No live call, real message, provider admission or restoration of discarded HFP data was performed.
 completed_acceptance:
+- item_id: COMPAT-02
+  title: Exact identity compatibility repair on the pinned Hermes target
+  kind: implementation
+  scope_note: The optional bundled repair and real native authority checks are complete. Adoption of a released unpatched upstream accessor remains pending; no live-call/provider acceptance is implied.
+  acceptance:
+  - id: COMPAT-02-A1
+    scenario: Exercise exact canonical admission, hooks, sequential requests, concurrent runs, late workers and revocation in an isolated Hermes runtime.
+    expected: Each execution uses its own admitted identity; stale or missing authority cannot borrow a successor run's binding.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Run scripts/check_hermes.py --require-run-identity against the disposable patched c925e8bbc4 source.
+      result: Canonical execution and actual LLM/tool dispatch passed for sequential/concurrent callers, worker/delegate/compression contexts, revocation, cancellation and spoof refusal. Registered parallel/background task admission and narrowly scoped native follow-up decisions also passed without models or external actions.
+      tested_revision: 2026-11-28 working tree based on 20025fc; Hermes c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0 with bundled patch SHA256 d5aab9b6c0c8f51db23dead6b53e9efb672e99f1169fabab0e42d4abc702e465.
+      references:
+      - setup/hermes-api-run-identity.patch
+      - scripts/check_run_identity.py
+      - scripts/check_hermes.py
+      - tests/test_hermes_run_identity.py
+      - tests/test_hermes_hook_authority.py
+      - tests/test_hermes_patch.py
 - item_id: TASK-01
   title: Native call rescheduling
   kind: implementation

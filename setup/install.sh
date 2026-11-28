@@ -5,6 +5,8 @@ umask 077
 WITH_GEMINI=false
 CHECK_ONLY=false
 KEEP_CONFIG=false
+PATCH_HERMES=false
+PATCH_PLAN=null
 DAEMON_PYTHON=/usr/bin/python3
 PLUGIN_HOME=""
 HERMES_LAUNCHER=hermes
@@ -13,10 +15,11 @@ while [ "$#" -gt 0 ]; do
         --with-gemini) WITH_GEMINI=true ;;
         --check) CHECK_ONLY=true ;;
         --keep-config) KEEP_CONFIG=true ;;
+        --patch-hermes) PATCH_HERMES=true ;;
         --python) DAEMON_PYTHON="${2:?--python requires an interpreter path}"; shift ;;
         --hermes-home) PLUGIN_HOME="${2:?--hermes-home requires an existing home}"; shift ;;
         --hermes) HERMES_LAUNCHER="${2:?--hermes requires a launcher}"; shift ;;
-        *) echo "Usage: sudo bash setup/install.sh [--with-gemini] [--keep-config] [--python PATH] [--hermes-home PATH] [--hermes PATH] [--check]" >&2; exit 2 ;;
+        *) echo "Usage: sudo bash setup/install.sh [--with-gemini] [--keep-config] [--patch-hermes] [--python PATH] [--hermes-home PATH] [--hermes PATH] [--check]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -51,6 +54,10 @@ if [ "${HFP_MCP_INSTALL_LOCK_STDIN:-}" = "1" ]; then
     USER_RUN+=(HFP_MCP_INSTALL_LOCK_STDIN=1)
 fi
 HOST_ARGS=(--repo "$REPO_DIR" --user "$SERVICE_USER" --python "$DAEMON_PYTHON")
+if $PATCH_HERMES && [ -z "$PLUGIN_HOME" ]; then
+    echo "ERROR: --patch-hermes requires --hermes-home" >&2
+    exit 2
+fi
 if $KEEP_CONFIG; then
     HOST_ARGS+=(--keep-config)
     if [ -n "$PLUGIN_HOME" ]; then HOST_ARGS+=(--hermes-home "$PLUGIN_HOME"); fi
@@ -66,6 +73,12 @@ if [ -n "$PLUGIN_HOME" ]; then
     "${USER_RUN[@]}" python3 -B -c \
         'import sys; sys.path.insert(0, sys.argv[1]); from setup.runtime import validate_home; validate_home(sys.argv[2], sys.argv[3])' \
         "$REPO_DIR" "$PLUGIN_HOME" "$HERMES_LAUNCHER"
+    PATCH_PLAN="$("${USER_RUN[@]}" python3 -B -c \
+        'import json,sys; sys.path.insert(0, sys.argv[1]); from setup.hermes_patch import plan; print(json.dumps(plan(sys.argv[2], sys.argv[3], enable=sys.argv[4] == "true")))' \
+        "$REPO_DIR" "$PLUGIN_HOME" "$HERMES_LAUNCHER" "$PATCH_HERMES")"
+    if [ "$PATCH_PLAN" != null ]; then
+        echo "==> Hermes run-identity patch selected; apply and native verification require guarded installation"
+    fi
 fi
 if [ -S "/run/user/$SERVICE_UID/bus" ] && \
     "${USER_RUN[@]}" systemctl --user is-active --quiet hfp-mcp.service; then
@@ -242,7 +255,18 @@ if [ -n "$PLUGIN_HOME" ]; then
         --daemon-record "$REPO_DIR/.venv/hfp-install.json" "${PLUGIN_ARGS[@]}"
     # A clean Hermes home has no portable HFP dependencies until PM publishes
     # the plugin. Check compatibility only after its managed graph is ready.
-    "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" python3 "$REPO_DIR/scripts/check_hermes.py" --hermes "$HERMES_LAUNCHER"
+    if [ "$PATCH_PLAN" != null ]; then
+        PATCH_PLAN="$("${USER_RUN[@]}" python3 -B -c \
+            'import contextlib,json,sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from setup.hermes_patch import apply_and_verify
+with contextlib.redirect_stdout(sys.stderr):
+    result = apply_and_verify(Path(sys.argv[1]), json.loads(sys.argv[2]))
+print(json.dumps(result))' "$REPO_DIR" "$PATCH_PLAN")"
+        "${USER_RUN[@]}" python3 -B -c \
+            'import json,sys; sys.path.insert(0, sys.argv[1]); from setup.hermes_patch import verify_current; verify_current(json.loads(sys.argv[2]))' \
+            "$REPO_DIR" "$PATCH_PLAN"
+    else
+        "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" python3 "$REPO_DIR/scripts/check_hermes.py" --hermes "$HERMES_LAUNCHER"
+    fi
     if $GATEWAY_WAS_ACTIVE; then
         "${USER_RUN[@]}" env HERMES_HOME="$PLUGIN_HOME" "$HERMES_LAUNCHER" gateway start
     fi

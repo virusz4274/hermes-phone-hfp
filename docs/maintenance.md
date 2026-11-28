@@ -80,6 +80,27 @@ pins, skips environment synchronization, and preserves those files during plugin
 publication. Preview with `--check`; retry an unfinished update with the same
 `--keep-config` choice.
 
+### Optional Hermes run-identity patch
+
+Foreground `ask_hermes` works without a core patch. To opt in to the bundled
+repair for background/reusable-session tasks, classic voice and agent follow-up
+decisions, use `hfp-mcp update --patch-hermes` (add `--keep-config` to preserve
+environment and routing bytes). For a fresh installation, add `--patch-hermes`
+alongside `--hermes-home`. Preview either command with `--check`.
+
+The installer accepts only tested source bytes, refuses overlapping edits and
+verifies real native execution/hook identity before restarting services. An
+unsupported or changed target is refused; it never stashes user work or applies
+a fuzzy patch. The opt-in is remembered outside the daemon environment, so later
+HFP updates validate and maintain it without repeating the flag. Retry a failed
+update with the same effective patch choice. A separate `hermes update` may
+replace the core files; run HFP update afterwards to revalidate compatibility.
+Reset/uninstall clears this installation's opt-in and reverses only matching
+HFP-owned patch bytes after the gateways stop. An externally applied or upstream
+accessor stays intact. If another recorded installation shares the checkout, its
+opt-in retains the patch. Disable keeps the accessor while stopping HFP work.
+Overlapping edits stop removal and retain the ownership record for review.
+
 ### Changing daemon Python
 
 Install a supported interpreter and its matching D-Bus/GLib bindings first, then

@@ -345,6 +345,67 @@ def test_apply_removes_exact_native_owners_before_plugin_and_preserves_shared_da
                    for event in native.events if event[0] == "run")
 
 
+def second_reset_profile(site, native, monkeypatch):
+    """A second empty HFP profile keeps the fake native owner profile-scoped."""
+    second = site.home / 'profiles/second-hfp'
+    write(second / 'config.yaml', 'model: second-profile\n')
+    write(second / '.env', 'PROVIDER_KEY=keep-second-provider\n')
+    (second / 'hfp-phone').mkdir()
+    original = reset.managed
+    def managed(launcher, home, action, payload):
+        if Path(home) != second:
+            return original(launcher, home, action, payload)
+        native.events.append(('second-native', action))
+        if action == 'inventory':
+            return reset.native_inventory(payload)
+        assert action in {'cleanup', 'remove-plugins'}
+        return {'ok': True}
+    monkeypatch.setattr(reset, 'managed', managed)
+    return second
+
+
+def test_reset_removes_all_profile_patches_after_all_stops_before_native_cleanup(installation, native, monkeypatch):
+    from setup import hermes_patch
+    second = second_reset_profile(installation, native, monkeypatch)
+    def remove(repo, home, launcher):
+        native.events.append(('patch-remove', str(home)))
+        return True
+    monkeypatch.setattr(hermes_patch, 'remove', remove)
+    reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    stops = [i for i, event in enumerate(native.events)
+             if event[0] == 'run' and event[1][-2:] == ['gateway', 'stop']]
+    removals = [i for i, event in enumerate(native.events) if event[0] == 'patch-remove']
+    cleanup = next(i for i, event in enumerate(native.events) if event[:2] == ('managed', 'cleanup'))
+    plugin = next(i for i, event in enumerate(native.events) if event[0] == 'remove-plugin')
+    assert len(stops) == len(removals) == 2
+    assert [native.events[i][1] for i in removals] == [str(installation.home), str(second)]
+    assert max(stops) < min(removals) <= max(removals) < cleanup < plugin
+
+
+def test_second_profile_patch_refusal_preserves_all_reset_data(installation, native, monkeypatch):
+    from setup import hermes_patch
+    second = second_reset_profile(installation, native, monkeypatch)
+    with reset.runtime.update_lock(installation.repo):
+        pass
+    before = snapshot(installation.user), snapshot(installation.repo), dict(native.records)
+    def remove(repo, home, launcher):
+        native.events.append(('patch-remove', str(home)))
+        if Path(home) == second:
+            raise ValueError('owned Hermes patch has overlapping user edits')
+        return True
+    monkeypatch.setattr(hermes_patch, 'remove', remove)
+    with pytest.raises(ValueError, match='overlapping user edits'):
+        reset.perform_reset(installation.repo, installation.home, 'hermes', apply=True)
+    assert (snapshot(installation.user), snapshot(installation.repo), native.records) == before
+    assert not any(event[0] in {'remove-job', 'remove-session', 'remove-plugin'} for event in native.events)
+
+
+def test_reset_preview_never_removes_native_patch(installation, native, monkeypatch):
+    from setup import hermes_patch
+    monkeypatch.setattr(hermes_patch, 'remove', lambda *args: pytest.fail('preview removed native patch'))
+    reset.perform_reset(installation.repo, installation.home, 'hermes')
+
+
 def test_keep_config_reset_preserves_live_settings_and_credentials_but_clears_history(installation, native):
     site = installation
     settings = [site.user / ".config/hfp-mcp.env", site.home / ".env",

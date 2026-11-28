@@ -11,8 +11,9 @@ for the tested setup and scope.
 
 The current Hermes target supports Gemini conversation, notes/history, native
 scheduling, and foreground `ask_hermes` actions while you stay on the call.
-Background tasks, classic voice, and agent follow-up decisions require an exact
-run identity API that is still deferred.
+Background tasks, classic voice, and agent follow-up decisions require exact
+run identity. An optional, tested [install/update patch](docs/maintenance.md#optional-hermes-run-identity-patch)
+supplies it on the supported Hermes revision; upstream adoption remains COMPAT-02.
 See [current feature availability](docs/compatibility.md#deferred-run-identity).
 
 ## Install and manage Hermes Phone

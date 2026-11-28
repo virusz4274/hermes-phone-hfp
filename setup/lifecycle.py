@@ -218,6 +218,9 @@ def remove_retained_installation(repo, state, plan):
     _snapshot_env(plan)
     for info in plan["profiles"]:
         gateway_action(info["home"], launcher, "stop")
+    from setup import hermes_patch
+    for info in plan["profiles"]:
+        hermes_patch.remove(repo, info["home"], launcher)
     _phase(state, "retiring")
     for info in plan["profiles"]:
         native_call(repo, info["home"], launcher, "retire", {**info, "operation_id": state["operation"]["id"]})
@@ -271,6 +274,7 @@ def _disable_recovery(state, plan):
         prepared.append({**info, "operation_id": operation_id, "jobs": list(jobs.values())})
     state["operation"] = {**old, "id": operation_id, "interrupted_action": old["action"],
                           "action": "disable", "phase": "closing", "purge": False, "keep_config": False,
+                          "patch_hermes": False,
                           "pause_prepared": prepared}
 
 

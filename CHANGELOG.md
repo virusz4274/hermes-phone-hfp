@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add opt-in `install/update --patch-hermes` with remembered maintenance on
+  later HFP updates. Pin the bundled repair to tested Hermes bytes, preserve
+  unrelated edits/stashes, verify exact identity through canonical execution
+  and real plugin hooks, and reverse only owned patch bytes on reset/uninstall.
+- Refuse missing, malformed or failed exact identity accessors and return an
+  explicit hook block when native caller classification cannot be verified.
 - Restore foreground `ask_hermes` on the current Hermes runtime without a core
   patch. Keep each request in a single-use native session tied to the active
   call, check native admission and descendant lineage before LLM/tool use, and

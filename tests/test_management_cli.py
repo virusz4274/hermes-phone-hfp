@@ -212,6 +212,50 @@ def test_update_keep_config_survives_validated_dispatcher_restart(checkout, monk
         assert calls == [{"python": None, "inherited_lock_fd": descriptor, "keep_config": True}]
 
 
+@pytest.mark.parametrize("preview", [False, True])
+def test_update_patch_choice_reaches_backend_after_dispatch(checkout, monkeypatch, preview):
+    calls = []
+    monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: {"source_sync": "skipped"})
+    def backend(repo, **kw):
+        calls.append(kw)
+        if "inherited_lock_fd" in kw:
+            os.close(kw["inherited_lock_fd"])
+    monkeypatch.setattr(update, "perform_update", backend)
+    args = SimpleNamespace(check=preview, no_pull=True, python=None, patch_hermes=True)
+    if preview:
+        cli.update_command(checkout, args, ["update", "--check", "--no-pull", "--patch-hermes"])
+        assert calls == [{"python": None, "check": True, "patch_hermes": True}]
+    else:
+        with runtime.update_lock(checkout) as lock:
+            descriptor = os.dup(lock.fileno())
+            monkeypatch.setenv(cli.RESUME_ENV, json.dumps({"fd": descriptor, "repo": str(checkout), "source": {}}))
+            monkeypatch.setattr(git_update, "validate_prepared", lambda *a, **kw: None)
+            cli.update_command(checkout, args, ["update", "--no-pull", "--patch-hermes"])
+            assert calls == [{"python": None, "inherited_lock_fd": descriptor, "patch_hermes": True}]
+
+
+def test_public_install_forwards_patch_opt_in_to_user_scoped_installer(checkout, monkeypatch):
+    home = Path.home() / "hermes"
+    args = SimpleNamespace(python="/usr/bin/python3", with_gemini=False, hermes_home=home,
+                           hermes="hermes", check=True, patch_hermes=True)
+    seen = []
+    monkeypatch.setattr(cli.shutil, "which", lambda _: "/user/bin/hermes")
+    monkeypatch.setattr(cli.subprocess, "run", lambda command, **kw: seen.append(command))
+    cli.install(checkout, args)
+    assert len(seen) == 1 and seen[0][0] == "bash"
+    assert "--patch-hermes" in seen[0] and str(home) in seen[0]
+    assert not management.state_path().exists()
+
+
+def test_public_install_rejects_patch_without_hermes_before_changes(checkout, monkeypatch):
+    args = SimpleNamespace(python="/usr/bin/python3", with_gemini=False, hermes_home=None,
+                           hermes="hermes", check=False, patch_hermes=True)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("invalid request reached installer"))
+    with pytest.raises(ValueError, match="requires --hermes-home"):
+        cli.install(checkout, args)
+    assert not management.state_path().exists() and not (checkout / ".hfp-update.lock").exists()
+
+
 def test_update_reexec_transfers_only_validated_lock(checkout, monkeypatch):
     class Reexec(BaseException):
         pass

@@ -381,6 +381,48 @@ def test_retained_uninstall_preserves_notes_history_settings_and_retires_future_
     assert "HFP_HERMES_BRIDGE_KEY=retain-bridge" in (site.home / ".env").read_text()
 
 
+@pytest.mark.parametrize('action,purge', [('reset', False), ('uninstall', False), ('uninstall', True)])
+def test_cleanup_entry_removes_native_patch_after_stop_before_plugin_removal(deployment, monkeypatch, action, purge):
+    from setup import hermes_patch
+    site = deployment
+    def remove(repo, home, launcher):
+        assert not site.services[runtime.GATEWAY_UNIT]
+        site.events.append(('patch-remove', str(home)))
+        return True
+    monkeypatch.setattr(hermes_patch, 'remove', remove)
+    lifecycle.perform(site.repo, action, purge=purge)
+    stopped = next(i for i, event in enumerate(site.events)
+                   if event[0] == 'command' and event[1][-2:] == ['gateway', 'stop'])
+    removed = site.events.index(('patch-remove', str(site.home)))
+    plugin = site.events.index(('reset-native', 'remove-plugins'))
+    work = site.events.index(('native', 'retire') if action == 'uninstall' and not purge
+                             else ('reset-native', 'cleanup'))
+    assert stopped < removed < work < plugin
+
+
+@pytest.mark.parametrize('action,purge', [('reset', False), ('uninstall', False), ('uninstall', True)])
+def test_patch_removal_refusal_keeps_lifecycle_data_and_plugins(deployment, monkeypatch, action, purge):
+    from setup import hermes_patch
+    site = deployment
+    paths = [site.caller, site.calls, site.home / 'hfp-phone/workflows.sqlite3',
+             site.home / 'state.db', site.home / 'config.yaml', site.home / '.env',
+             site.user / '.config/hfp-mcp.env', site.user / '.config/hfp-mcp/config.yaml',
+             site.user / 'state/hfp-mcp/control.token']
+    protected = {path: (path.read_bytes(), reset.identity(path)) for path in paths}
+    def refuse(*args):
+        raise ValueError('owned Hermes patch has overlapping user edits')
+    monkeypatch.setattr(hermes_patch, 'remove', refuse)
+    with pytest.raises(ValueError, match='overlapping user edits'):
+        lifecycle.perform(site.repo, action, purge=purge)
+    assert {path: (path.read_bytes(), reset.identity(path)) for path in paths} == protected
+    assert (site.home / 'plugins/hfp-phone').is_dir()
+    assert (site.home / 'plugins/unrelated').is_dir() and site.marker.exists()
+    assert ('native', 'retire') not in site.events
+    assert ('reset-native', 'cleanup') not in site.events
+    assert ('reset-native', 'remove-plugins') not in site.events
+    assert management.read_state()['admissions_closed']
+
+
 def test_purge_uninstall_deletes_only_hfp_data_and_preserves_shared_settings(deployment):
     site = deployment
     lifecycle.perform(site.repo, "uninstall", purge=True)
@@ -475,7 +517,7 @@ def test_disable_recovers_failed_candidate_using_original_pause_fingerprints(dep
     original = {**plan["profiles"][0], "operation_id": "original-operation",
                 "jobs": [{**plan["profiles"][0]["pause_candidates"][0], "fingerprint": "original"}]}
     state.update(admissions_closed=True, operation={"id": "original-operation", "action": interrupted,
-        "phase": "candidate-failed", "failed": True, "keep_config": keep_config,
+        "phase": "candidate-failed", "failed": True, "keep_config": keep_config, "patch_hermes": True,
         "pause_prepared": [original], "pause_results": []})
     management.write_state(state)
     # Stopping a failed update must work even when the candidate interpreter is gone.

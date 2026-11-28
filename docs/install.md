@@ -17,13 +17,19 @@ daemon code comes from a wheel, so pulling alone does not change it. See
 The checkout includes the daemon, plugin, host setup and examples. See
 [compatibility](compatibility.md) before installing into Hermes.
 
-The current Hermes integration uses typed persistence APIs. Installation does not
-apply a core patch. Gemini conversation, notes/history, and scheduling can work
+The current Hermes integration uses typed persistence APIs. Default installation
+does not apply a core patch. Gemini conversation, notes/history, and scheduling can work
 without the deferred run identity API. Foreground `ask_hermes` uses a fresh,
 single-use native execution session while the call stays active. Background
 tasks, classic voice, and agent follow-up decisions remain disabled without
 exact run identity.
 Update the daemon and plugin together so both understand these capability flags.
+
+To enable the tested bundled exact-identity repair, add `--patch-hermes` to the
+combined installer alongside `--hermes-home`, or run `hfp-mcp update --patch-hermes`
+on an existing installation. The opt-in is remembered for later HFP updates.
+Preview with `--check`; see [patch maintenance](maintenance.md#optional-hermes-run-identity-patch)
+for revision guards, verification and removal.
 
 ## 1. Prerequisites
 

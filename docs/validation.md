@@ -41,6 +41,10 @@ it checks descendant lineage, idempotent replay, terminal/late workers, physical
 hangup, revocation and native cancellation. Canonical exact-run accessor
 identity verification is explicitly reported as `SKIP` while `COMPAT-02` remains
 deferred; this skip does not disable the separately verified foreground path.
+With `--require-run-identity`, the checker refuses a missing accessor and runs
+the real canonical identity probe instead. This is mandatory when install/update
+applies the optional patch; its task/follow-up probes use native admissions and
+hooks with deterministic runner bodies, never providers or external tools.
 It blocks external connections and does not place calls or send messages. It does
 not establish live model quality or delivery behavior.
 

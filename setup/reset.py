@@ -756,6 +756,10 @@ def perform_reset(repo, home, launcher, *, apply=False, keep_config=False, _lock
             fresh = managed(launcher, info["home"], "inventory", profile_inventory(Path(info["home"])))
             if fresh["active"] or any(fresh[k] != info[k] for k in ("sessions", "job_ids", "scripts")):
                 raise ValueError("Phone work changed during shutdown; services remain stopped; rerun reset")
+            from setup import hermes_patch
+            hermes_patch.remove(repo, info["home"], launcher)
+        # Refuse overlapping core edits before deleting any profile's history.
+        for info in plan["profiles"]:
             managed(launcher, info["home"], "cleanup", info)
         # Last native phase: removing plugin dependencies can invalidate the current managed runtime.
         for info in plan["profiles"]:

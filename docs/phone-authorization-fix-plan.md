@@ -2,8 +2,8 @@
 
 Completed for the November 13, 2026 installation. This document records that
 repair and its verification; it is no longer an active implementation plan.
-The current Hermes target has changed since that deployment. Exact admitted-run
-identity is deferred as `COMPAT-02`; see [current compatibility guidance](compatibility.md#deferred-run-identity)
+The current Hermes target has changed since that deployment. Upstream exact
+identity adoption is tracked as `COMPAT-02`; see [current compatibility guidance](compatibility.md#deferred-run-identity)
 and the [active backlog](implementation-backlog.yaml).
 
 ## Completed repair
@@ -18,9 +18,10 @@ authorization, caller tools, and follow-up decisions. Caller/profile scope,
 request lifetime, revocation, and native approval checks were retained. The
 normal reusable conversation route did not become execution authority.
 
-The companion patch at `setup/hermes-api-run-identity.patch` belongs to that
-historical repair. Its former upgrade instructions are superseded by current
-compatibility guidance; the current installer does not apply it.
+The companion filename `setup/hermes-api-run-identity.patch` now contains the
+replacement repair for the current pinned target. Its former upgrade
+instructions are superseded by the optional `--patch-hermes` install/update
+workflow. Default installation remains unpatched.
 
 ## Verification recorded on November 13
 

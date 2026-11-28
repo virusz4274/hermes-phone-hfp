@@ -1035,7 +1035,7 @@ items:
     implementation_refs: []
     blocker: null
   - id: COMPAT-02
-    title: Deferred exact admitted-run identity integration
+    title: Adopt upstream exact identity and retire the bundled repair
     kind: implementation
     priority: 99
     depends_on:
@@ -1052,17 +1052,16 @@ items:
       - scripts/check_hermes.py
       - tests/test_hermes_run_identity.py
     requirements:
-      - Revisit only after the other compatibility and installation work; explicitly deferred by the operator on 2026-11-27.
+      - The operator requested an opt-in maintained compatibility patch on 2026-11-28, superseding the earlier implementation deferral. The bundled current-target repair is implemented; upstream adoption remains pending.
       - Prefer an upstream accessor carrying the exact admitted API request/run through canonical execution and plugin hooks.
       - Never authorize from a provider request ID, reusable approval route, latest conversation run, or session prefix.
       - Keep reusable-session delegation, parallel/background tasks, classic voice and agent follow-up decisions unavailable until exact identity propagation and revocation pass on the real native path. Single-use foreground ask_hermes has separate native admission and live-call authority checks.
-      - Remove the explicit canonical identity skip only after real verification; do not automatically patch Hermes core during installation.
+      - Keep stock-runtime missing identity explicit. Opted-in install/update requires canonical verification, never a skip; default installation remains unpatched.
+      - Retire the bundled repair only after an unpatched upstream target passes the same authority and revocation checks.
     acceptance:
-    - id: COMPAT-02-A1
-      scenario: Exercise exact canonical admission, hooks, sequential requests, concurrent runs, late workers
-        and revocation in an isolated Hermes runtime.
-      expected: Each execution uses its own admitted identity; stale or missing authority cannot borrow a
-        successor run's binding.
+    - id: COMPAT-02-A2
+      scenario: Exercise a released upstream accessor without applying the bundled repair, including exact canonical admission, hooks, concurrent runs and revocation.
+      expected: The unpatched upstream execution passes the existing required-identity native probe and no longer needs an HFP-owned core repair.
       verification: automated
       status: pending
       evidence: []

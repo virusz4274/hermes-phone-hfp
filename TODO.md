@@ -1,6 +1,6 @@
 # TODO
 
-Reconciled 2026-11-27 against implementation and scoped behavior checks.
+Reconciled 2026-11-28 against implementation and scoped behavior checks.
 This queue names remaining gaps. Details and dependencies are in the
 [active backlog](docs/implementation-backlog.yaml) and
 [specification](docs/implementation-spec.md). Verified work is in the
@@ -71,12 +71,12 @@ future extensions; current feature availability is in
 
 ## Deferred run identity
 
-- [ ] **COMPAT-02** — Revisit exact admitted-run identity after the remaining
-  implementation work. Keep dependent execution unavailable until native-path
-  authority and revocation checks pass. Never substitute provider request IDs,
-  conversation routes, latest-run lookup or session prefixes as authority.
-  Foreground `ask_hermes` now uses separate, single-use native admission checks;
-  it does not depend on this deferred reusable-session integration.
+- [ ] **COMPAT-02** — Adopt the upstream exact admitted-run accessor when it is
+  available and retire the bundled compatibility repair after native verification.
+  The optional `--patch-hermes` path now supplies and verifies the accessor on
+  the supported revision. Unpatched foreground `ask_hermes` remains independent.
+  Never substitute provider request IDs, conversation routes, latest-run lookup
+  or session prefixes as authority.
 
 ## Constraints
 

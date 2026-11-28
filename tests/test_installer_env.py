@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
+import pwd
+import shutil
 import subprocess
 import sys
 
@@ -257,3 +260,39 @@ def test_installer_verifies_daemon_liveness_and_user_local_hermes():
     assert 'hfp-mcp" wait-live --timeout 90' in script
     assert "setup/install_hermes.py" in script
     assert "HFP_PHONE_DEFAULT_ADDRESS" not in script
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_shell_install_patch_preview_is_read_only(tmp_path, enabled):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / 'source'
+    (repo / 'setup').mkdir(parents=True)
+    (repo / 'src/hfp_mcp').mkdir(parents=True)
+    shutil.copy2(root / 'setup/install.sh', repo / 'setup/install.sh')
+    (repo / 'src/hfp_mcp/server.py').write_text('# readable source\n')
+    (repo / 'setup/__init__.py').write_text('')
+    (repo / 'setup/host_config.py').write_text('pass\n')
+    (repo / 'setup/runtime.py').write_text('def validate_home(home, launcher):\n    return home, launcher\n')
+    (repo / 'setup/management.py').write_text('def validate_launcher(repo):\n    pass\n')
+    (repo / 'setup/hermes_patch.py').write_text(
+        'def plan(home, launcher, *, enable=False):\n'
+        '    return {"root": "disposable-checkout"} if enable else None\n')
+    home = tmp_path / 'hermes'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model: unchanged\n')
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    systemctl = fake_bin / 'systemctl'
+    systemctl.write_text('#!/bin/sh\nexit 1\n')
+    systemctl.chmod(0o700)
+    before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    env = {**os.environ, 'PATH': str(fake_bin) + os.pathsep + os.environ.get('PATH', ''),
+           'SERVICE_USER': pwd.getpwuid(os.getuid()).pw_name, 'PYTHONDONTWRITEBYTECODE': '1'}
+    command = ['bash', str(repo / 'setup/install.sh'), '--check', '--hermes-home', str(home)]
+    if enabled:
+        command.append('--patch-hermes')
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert ('run-identity patch selected' in result.stdout) is enabled
+    after = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    assert after == before

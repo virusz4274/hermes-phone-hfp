@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -202,6 +202,106 @@ def test_update_publishes_dependencies_before_check_and_fenced_resume(deployment
     assert commands.index(["lifecycle", "pause"]) < publish < check < restart < commands.index(["lifecycle", "resume"])
     assert management.read_state()["admissions_closed"] is False
     assert management.launcher_path().is_file()
+
+
+@pytest.fixture
+def patch_manager(monkeypatch, deployment):
+    import setup
+    repo, home, old, states, commands, failure = deployment
+    module = ModuleType('setup.hermes_patch')
+    options = {'remembered': False, 'invalid': False}
+    observed = []
+    def plan(selected_home, launcher, *, enable=False):
+        observed.append(('plan', enable))
+        assert selected_home == str(home) and launcher == '/bin/true'
+        if options['invalid']:
+            raise ValueError('Unsupported Hermes patch target')
+        return {'root': 'hermes-checkout', 'verified': False} if enable or options['remembered'] else None
+    def apply_and_verify(source, selected):
+        assert source == repo and selected['verified'] is False
+        assert not any(states.values())
+        assert any(str(repo / 'setup/install_hermes.py') in command for command in commands)
+        assert management.read_state()['operation']['patch_hermes'] is True
+        commands.append(['patch', 'apply-and-verify'])
+        if failure['step'] == 'patch':
+            raise ValueError('Native patch verification failed')
+        options['remembered'] = True
+        return {**selected, 'verified': True}
+    def verify_current(selected):
+        assert selected['verified'] is True
+        assert not states[runtime.GATEWAY_UNIT]
+        commands.append(['patch', 'verify-current'])
+        if failure['step'] == 'patch-drift':
+            raise ValueError('Hermes changed after patch verification')
+    module.plan, module.apply_and_verify, module.verify_current = plan, apply_and_verify, verify_current
+    monkeypatch.setitem(sys.modules, 'setup.hermes_patch', module)
+    monkeypatch.setattr(setup, 'hermes_patch', module, raising=False)
+    return options, observed
+
+
+def test_patch_update_applies_after_publication_and_verifies_before_restart(deployment, patch_manager):
+    repo, home, _, states, commands, _ = deployment
+    saved = contents(home)
+    update.perform_update(repo, patch_hermes=True)
+    publish = next(i for i, command in enumerate(commands) if str(repo / 'setup/install_hermes.py') in command)
+    apply = commands.index(['patch', 'apply-and-verify'])
+    verify = commands.index(['patch', 'verify-current'])
+    restart = next(i for i, command in enumerate(commands) if command[-2:] == ['gateway', 'start'])
+    assert publish < apply < verify < restart
+    assert not any(str(repo / 'scripts/check_hermes.py') in command for command in commands)
+    assert all(states.values()) and contents(home) == saved
+    assert management.read_state()['last_operation']['complete'] is True
+    # Remembered opt-in maintains the patch on subsequent ordinary HFP updates.
+    commands.clear()
+    update.perform_update(repo)
+    assert ['patch', 'apply-and-verify'] in commands
+    assert patch_manager[1][-1] == ('plan', False)
+
+
+def test_patch_update_preview_checks_plan_without_build_or_state_changes(deployment, patch_manager):
+    repo, home, old, states, commands, _ = deployment
+    before = contents(repo), contents(home), contents(Path.home())
+    update.perform_update(repo, check=True, patch_hermes=True)
+    assert before == (contents(repo), contents(home), contents(Path.home()))
+    assert commands == [] and all(states.values())
+    assert patch_manager[1] == [('plan', True)]
+
+
+def test_patch_target_refusal_precedes_update_mutations(deployment, patch_manager):
+    repo, home, old, states, commands, _ = deployment
+    patch_manager[0]['invalid'] = True
+    before = contents(repo), contents(home), contents(Path.home())
+    with pytest.raises(ValueError, match='Unsupported Hermes'):
+        update.perform_update(repo, patch_hermes=True)
+    after = contents(repo)
+    after.pop('.hfp-update.lock', None)  # Serializing a write attempt may create only its lock.
+    assert before == (after, contents(home), contents(Path.home()))
+    assert commands == [] and all(states.values())
+
+
+@pytest.mark.parametrize('step', ['patch', 'patch-drift'])
+def test_patch_proof_failure_keeps_services_stopped_and_admission_closed(deployment, patch_manager, step):
+    repo, home, _, states, commands, failure = deployment
+    failure['step'] = step
+    with pytest.raises(ValueError, match='verification failed|changed after'):
+        update.perform_update(repo, patch_hermes=True)
+    assert not any(states.values())
+    assert management.read_state()['admissions_closed'] is True
+    assert ['lifecycle', 'resume'] not in commands
+    assert not any(command[-2:] == ['gateway', 'start'] for command in commands)
+
+
+def test_patch_choice_cannot_change_during_failed_update_retry(deployment, patch_manager):
+    repo, home, _, states, commands, failure = deployment
+    failure['step'] = 'dependencies'
+    with pytest.raises(subprocess.CalledProcessError):
+        update.perform_update(repo, patch_hermes=True)
+    original = management.state_path().read_bytes(), list(commands)
+    for preview in (False, True):
+        with pytest.raises(ValueError, match='same --patch-hermes'):
+            update.perform_update(repo, check=preview)
+        assert original == (management.state_path().read_bytes(), commands)
+    assert all(states.values())
 
 
 def preserved_update_files(deployment, monkeypatch):
