@@ -1,10 +1,16 @@
-# Hermes Phone HFP — Make and Receive AI Phone Calls Using Your Own Mobile Phone and SIM
+# Hermes Phone HFP — Incoming & Outgoing AI Phone Calls Using Your Own Phone and SIM
 
-Call your Hermes Agent from a regular phone, or have Hermes call you back using a
-cellular connection. Hermes Phone HFP is an open-source phone plugin and
-self-hosted Linux gateway that connects a physical mobile phone to Hermes Agent
-over Bluetooth Hands-Free Profile (HFP). Your paired phone and SIM provide the
-phone number and cellular service; callers use a different phone number.
+Hermes Phone HFP gives Hermes Agent two-way AI cellular calling: call your agent
+from a regular phone, or ask your agent to make outgoing calls on your behalf.
+It is an open-source phone plugin and self-hosted Linux gateway that connects a
+physical mobile phone to Hermes Agent over Bluetooth Hands-Free Profile (HFP).
+Your paired phone and SIM provide the phone number and cellular service; callers
+use a different phone number.
+
+- **Incoming calls:** Call the paired phone's number to talk to Hermes through an authorized route.
+- **Outgoing calls:** Ask Hermes to call another number for a specific purpose.
+- **Callbacks and reminders:** Schedule a call back, including configurable retries for missed calls.
+- **Your phone and SIM:** Make and receive cellular calls without a cloud telephony provider.
 
 Talk with Gemini Live, ask Hermes to use authorized tools, schedule calls and
 callbacks, and configure caller-specific notes and permissions. No Twilio, SIP
@@ -35,11 +41,11 @@ route for your number. Call the paired phone's SIM number to speak with Hermes;
 unknown callers are declined unless you configure a guest route. See
 [installation](docs/install.md) and [caller routes](docs/phone-routing.md).
 
-### Can Hermes Agent call me back or make calls using my existing SIM?
+### Can Hermes Agent make calls on my behalf or call me back using my existing SIM?
 
 Yes. Hermes can place outgoing cellular calls through the paired phone and its
-SIM, including purpose-driven calls and callbacks. The destination must differ
-from the paired handset's own SIM number. See
+SIM, including owner-requested calls for a specific purpose and scheduled
+callbacks. The destination must differ from the paired handset's own SIM number. See
 [outgoing calls](docs/phone-routing.md#outgoing-calls-with-a-purpose).
 
 ### Can Hermes receive incoming cellular calls?
