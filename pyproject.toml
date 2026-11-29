@@ -5,7 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "hfp-mcp"
 dynamic = ["version"]
-description = "Virtual phone call assistant for Hermes Agent over Bluetooth HFP with Gemini Live"
+description = "Make and receive AI phone calls with Hermes Agent using your own mobile phone and SIM over Bluetooth HFP"
+keywords = [
+    "hermes-agent", "phone-calls", "voice-ai", "bluetooth-hfp", "telephony",
+    "gemini-live", "self-hosted", "cellular", "ai-phone-assistant",
+]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

@@ -1,9 +1,19 @@
-# Hermes Phone
+# Hermes Phone HFP — Make and Receive AI Phone Calls Using Your Own Mobile Phone and SIM
+
+Call your Hermes Agent from a regular phone, or have Hermes call you back using a
+cellular connection. Hermes Phone HFP is an open-source phone plugin and
+self-hosted Linux gateway that connects a physical mobile phone to Hermes Agent
+over Bluetooth Hands-Free Profile (HFP). Your paired phone and SIM provide the
+phone number and cellular service; callers use a different phone number.
+
+Talk with Gemini Live, ask Hermes to use authorized tools, schedule calls and
+callbacks, and configure caller-specific notes and permissions. No Twilio, SIP
+trunk or virtual phone number is required. Gemini Live uses a cloud API and
+requires its own credentials; carrier service and compatible Bluetooth hardware
+are also needed.
 
 See [compatibility](docs/compatibility.md) and
 [validation guidance](docs/validation.md) for tested versions and hardware limitations.
-
-Turn your Hermes Agent into a virtual phone call assistant and office secretary using your paired mobile phone over Bluetooth HFP. Powered by Gemini Live for low-latency, bidirectional conversational voice (with classic STT/TTS fallback), Hermes Phone lets you and your callers interact with Hermes naturally over standard cellular phone calls.
 
 Incoming WhatsApp voice calls have also been verified over HFP on a Samsung Galaxy
 S26 Ultra. See [call-type verification](docs/compatibility.md#call-type-verification)
@@ -15,6 +25,63 @@ Background tasks, classic voice, and agent follow-up decisions require exact
 run identity. An optional, tested [install/update patch](docs/maintenance.md#optional-hermes-run-identity-patch)
 supplies it on the supported Hermes revision; upstream adoption remains COMPAT-02.
 See [current feature availability](docs/compatibility.md#deferred-run-identity).
+
+## Frequently asked questions
+
+### Can I call my Hermes Agent from my mobile phone?
+
+Yes. Pair a separate mobile phone with the Linux host and configure an incoming
+route for your number. Call the paired phone's SIM number to speak with Hermes;
+unknown callers are declined unless you configure a guest route. See
+[installation](docs/install.md) and [caller routes](docs/phone-routing.md).
+
+### Can Hermes Agent call me back or make calls using my existing SIM?
+
+Yes. Hermes can place outgoing cellular calls through the paired phone and its
+SIM, including purpose-driven calls and callbacks. The destination must differ
+from the paired handset's own SIM number. See
+[outgoing calls](docs/phone-routing.md#outgoing-calls-with-a-purpose).
+
+### Can Hermes receive incoming cellular calls?
+
+Yes. Incoming callers with an admitted route can be answered and connected to
+the configured voice backend. Auto-answer and caller access are configurable.
+See [caller routing](docs/phone-routing.md).
+
+### Can I use an old smartphone as an AI telephone gateway?
+
+A compatible smartphone with working cellular service can serve as the paired
+phone. It must support the Bluetooth HFP Audio Gateway role, and the Linux
+Bluetooth controller must support SCO audio over HCI. Compatibility varies by
+phone and adapter; see [hardware limitations](docs/compatibility.md).
+
+### Can I make AI phone calls without Twilio, SIP or a virtual number?
+
+Yes. The paired mobile phone handles cellular calling using its own SIM and
+number, so those telephony services are not required. The voice provider and
+Hermes integrations still have their own configuration and service requirements.
+
+### Can I run an AI phone assistant on a Raspberry Pi?
+
+Raspberry Pi OS Bookworm and Trixie are installer targets. You also need a
+compatible Bluetooth controller and phone, and should complete the documented
+hardware checks on your setup. See [compatibility](docs/compatibility.md) and
+[installation](docs/install.md).
+
+### Can I schedule AI phone calls and retry missed callbacks?
+
+Yes. Hermes can schedule calls and callbacks, and configurable retry delays can
+make further attempts when a call is missed. Some agent-based follow-up decisions
+require the optional Hermes identity patch; deterministic retries do not. See
+[call workflows](docs/hermes-call-workflows.md) and
+[feature availability](docs/compatibility.md#deferred-run-identity).
+
+### Can different callers have different permissions and memory?
+
+Yes. Routes select caller profiles and permissions, while caller notes and retained
+dialogue follow the configured memory and retention policies. Tool access is
+limited by the route and normal approval rules. See
+[caller configuration](docs/phone-routing.md).
 
 ## Install and manage Hermes Phone
 
