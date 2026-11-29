@@ -45,6 +45,10 @@ class CallerStore:
                 profile TEXT NOT NULL, caller_id TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
             CREATE TABLE IF NOT EXISTS run_bindings (
                 run_id TEXT PRIMARY KEY, binding_id TEXT NOT NULL, root_id TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS foreground_requests (
+                root_id TEXT PRIMARY KEY, request_key TEXT, fingerprint TEXT, run_id TEXT, parent_binding_id TEXT);
+            CREATE TABLE IF NOT EXISTS foreground_members (
+                session_id TEXT PRIMARY KEY, root_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS note_versions (
                 profile TEXT NOT NULL, caller_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(profile, caller_id));
@@ -57,6 +61,9 @@ class CallerStore:
                 self.db.execute('ALTER TABLE bindings ADD COLUMN started_at REAL')
             if 'timezone' not in columns:
                 self.db.execute("ALTER TABLE bindings ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
+            foreground_columns = {r[1] for r in self.db.execute('PRAGMA table_info(foreground_requests)')}
+            if 'parent_binding_id' not in foreground_columns:
+                self.db.execute('ALTER TABLE foreground_requests ADD COLUMN parent_binding_id TEXT')
         from .phone_tasks import TaskRegistry
         self.tasks = TaskRegistry(self)
 

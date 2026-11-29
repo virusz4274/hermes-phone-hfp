@@ -342,10 +342,17 @@ class AudioStreamServer:
                     )
                     await websocket.close(code=1008)
                     return
-                await websocket.accept()
                 websocket.state.session_id = session_id
                 websocket.state.client_id = client_id
                 websocket.state.stream_owner = grant.owner
+                try:
+                    await websocket.accept()
+                except BaseException:
+                    # Endpoint dispatch does not run on_disconnect if the
+                    # opening handshake fails or is cancelled. Undo the slot
+                    # claim so it cannot block reconnects or lease reclamation.
+                    owner._detach_client(session_id, client_id)
+                    raise
                 websocket.state.sender = asyncio.create_task(
                     owner._send_capture(websocket, session_id),
                     name=f"audio-ws-send-{session_id}",
@@ -409,6 +416,8 @@ class AudioStreamServer:
                 client_id = getattr(websocket.state, "client_id", None)
                 if session_id is not None and client_id is not None:
                     owner._detach_client(session_id, client_id)
+                if sender is not None:
+                    await asyncio.gather(sender, return_exceptions=True)
 
         return Starlette(routes=[WebSocketRoute("/audio/{session_id}", _AudioEndpoint)])
 

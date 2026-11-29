@@ -86,6 +86,7 @@ async def test_normal_voice_notes_keep_hermes_tools_and_current_memory(monkeypat
     c.call_id = 'call'
     c.snapshot = lambda: {'call': {'id': 'call', 'state': 'active'}}
     c.binding = {'session_id': 'sid', 'notes': 'Old snapshot', 'persistent': True}
+    c.capabilities = {'readiness': {'run_identity': {'available': True}}}
     calls = []
     class API:
         async def binding_notes(self, sid, **args):
@@ -106,6 +107,54 @@ async def test_normal_voice_notes_keep_hermes_tools_and_current_memory(monkeypat
     if not policy.get('admin'):
         result = await c.delegate(SimpleNamespace(name='phone_notes', arguments={'action': 'update', 'notes': 'new', 'expected_revision': 2}))
         assert result['status'] == ('ok' if 'hfp_caller_update' in policy.get('tools', []) else 'error')
+
+
+@pytest.mark.parametrize('admin', [True, False])
+def test_memory_explanations_keep_own_notes_and_admin_records_separate(monkeypatch, admin):
+    """Role-specific setup must explain record access without broadening its selectors."""
+    monkeypatch.setattr(server, '_gemini_live_manager', None)
+    monkeypatch.setattr(server, '_gemini_allowed_tools', frozenset())
+    data = routing_data()
+    data['policies']['owner'] = {'admin': admin, 'tools': ['hfp_caller_read']}
+    c = server._create_phone_controller(RoutingConfig.parse(data))
+    c.route = c.config.resolve('+919876543210')[0]
+    c.call_id = 'call'
+    c.binding = {'session_id': 'sid', 'notes': '', 'persistent': True}
+    c.snapshot = lambda: {'call': {'id': 'call', 'state': 'active'}}
+    voice = c.make_voice('gemini_live', c)
+    setup = gemini_live._live_config(c.voice_context(), None, voice.manager._allowed_tools)
+    prompt = setup['system_instruction']
+    declarations = {d['name']: d for d in setup['tools'][0]['function_declarations']}
+
+    # Explanation requests must not be turned into writes, nor storage settings
+    # into an assurance of complete capture. Actual behavior still needs live acceptance.
+    assert 'why something was saved is not a request to save or change notes' in prompt
+    assert 'retention setting does not prove every spoken word was captured' in prompt
+    own = declarations['phone_notes']
+    assert set(own['parameters']['properties']) == {'action', 'notes', 'expected_revision'}
+    assert 'separate from retained conversation transcripts' in own['description']
+    assert 'Reading does not save or change notes' in own['description']
+    assert ('owner_call_lookup' in declarations) is admin
+    if admin:
+        owner = declarations['owner_call_lookup']
+        assert 'why did this number call?' in owner['description']
+        assert 'who called and what did they want?' in owner['description']
+        assert 'not reasons' in owner['description']
+        assert 'Read-only' in owner['description']
+        assert owner['parameters']['properties']['record_kind']['enum'] == ['notes', 'calls', 'transcripts']
+        assert 'admin access is not access to every profile' in prompt
+    else:
+        assert 'authenticated admin access to owner_call_lookup' not in prompt
+        assert 'Notes are read-only for this caller' in prompt
+
+
+def test_own_dialogue_recall_description_preserves_read_only_caller_scope():
+    declaration, = gemini_live._function_declarations({'phone_recall'})
+    description = declaration['description']
+    assert 'separate from concise saved notes' in description
+    assert 'Cannot select other callers or profiles' in description
+    assert 'not a save or reset' in description
+    assert not {'number', 'profile', 'endpoint', 'notes'} & set(declaration['parameters']['properties'])
 
 
 @pytest.mark.parametrize('code,expected', [(403, 'denied'), (409, 'Read current notes'), (500, 'failed')])

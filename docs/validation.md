@@ -1,7 +1,7 @@
 # Validation and compatibility
 
-`main` is the install source and the branch checked by pull requests. CI runs
-automated checks on pull requests to `main`, pushes to `main`, and manual runs.
+`main` is the install source. CI runs automated tests on all pull requests,
+pushes to `main`, and manual runs.
 It does not publish packages or create a release.
 
 ## Automated checks
@@ -22,8 +22,19 @@ python3 scripts/smoke_packages.py dist/*
 
 The CI packaging job builds distributions on pull requests to `main` and on
 manual runs. Its artifacts are checks for that commit, not published releases.
-CI tests the daemon suite on Python 3.13; the supported Python range is
-3.11–3.13, but the full range is not currently tested in CI.
+CI runs the full daemon suite on Python 3.13. On pull requests and manual runs,
+the native environment/import checks cover Python 3.11–3.13 through Debian
+Bookworm, Ubuntu 24.04 and Debian Trixie on x86-64 and ARM64. These smoke checks
+do not run the full suite on every supported interpreter. Portable-package
+checks use Python 3.13 and 3.14.
+
+The installation tests exercise the
+[clean-install boundary](maintenance.md#clean-install-boundary): older daemon
+and plugin records are refused before updating, retained HFP data blocks fresh
+setup, and guarded reset/purge clears owned data while preserving unrelated
+records. The supported configuration-only reuse flow checks a completed
+current-generation cleanup and matching installation scope; it cannot bypass
+the breaking upgrade.
 
 Use the interpreter containing the Hermes installation to run the compatibility
 check against that Hermes checkout:
@@ -32,9 +43,52 @@ check against that Hermes checkout:
 <hermes-python> scripts/check_hermes.py --hermes-root /path/to/hermes-agent
 ```
 
-This isolated check covers plugin registration and native phone workflow APIs.
+This isolated check covers plugin registration, typed session persistence,
+compression lineage/deletion, native phone workflow APIs, isolated foreground
+Runs execution, and refusal of background/reusable-session execution when exact
+identity is missing. The foreground probe uses real canonical admission,
+execution scopes and LLM/tool hook dispatch with a deterministic runner body;
+it checks descendant lineage, idempotent replay, terminal/late workers, physical
+hangup, revocation and native cancellation. Canonical exact-run accessor
+identity verification is explicitly reported as `SKIP` when the compatible
+accessor is unavailable; this skip does not disable the separately verified
+foreground path. With the verified repair, exact identity is checked even while
+upstream API adoption under `COMPAT-02` remains pending.
+With `--require-run-identity`, the checker refuses a missing accessor and runs
+the real canonical identity probe instead. This is mandatory when install/update
+applies the optional patch; its task/follow-up probes use native admissions and
+hooks with deterministic runner bodies, never providers or external tools.
 It blocks external connections and does not place calls or send messages. It does
 not establish live model quality or delivery behavior.
+
+The reset helper also has an offline integration check against the managed
+Hermes launcher:
+
+```bash
+python3 scripts/check_reset.py --hermes hermes
+```
+
+It creates a disposable home, removes owned paused jobs, generated scripts and
+native sessions through the real APIs, and verifies unrelated records and shared
+settings survive repeated cleanup. External connections are blocked. The reset
+unit tests separately cover host paths, service guards and destructive cleanup.
+
+The lifecycle checker exercises real native cron pause/resume fences and retained
+data retirement in disposable storage:
+
+```bash
+python3 scripts/check_lifecycle.py --hermes hermes
+```
+
+It verifies that enabling commits the admission state before releasing firing
+fences and that reinstall cannot revive retired work. It preserves fixture native
+chats, notes and unrelated jobs, blocks external connections, and places no calls
+or messages. CLI/host fixtures cover ownership refusals, audio restoration,
+preview behavior, private state paths and update failure recovery. The bounded
+management status is separate from the future shared owner readiness API
+(`OPS-01`). The optional managed patch supplies verified exact identity on the
+supported revision; upstream API adoption and patch retirement remain
+`COMPAT-02`.
 
 ## Hardware and provider checks
 
@@ -46,6 +100,11 @@ addresses, transcripts, or credentials in public reports.
 
 The [compatibility table](compatibility.md) lists the supported software targets
 and known limits. Dated local evidence is preserved in
+[the unified CLI/lifecycle report](cli-lifecycle-2026-11-27.md),
+[the reliability and fresh-install report](reliability-installation-2026-11-27.md),
+[the managed identity-patch report](managed-hermes-patch-2026-11-28.md),
 [native workflow verification](hermes-owner-flow-verification-2026-10-08.md) and
 [the demo readiness report](demo-readiness-2026-10-07.md); it describes those
 specific checkouts and does not guarantee current `main` or hosted CI results.
+Commands in those historical reports do not override the current clean-install
+requirement.

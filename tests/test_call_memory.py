@@ -517,6 +517,48 @@ async def test_uncertain_or_irrelevant_updates_do_not_become_notes(system, confi
     assert store.read('default', store.caller_id(NUMBER)) == ''
 
 
+async def test_substantive_questions_and_preferences_are_distinct_from_capability_discussion(system, tmp_path):
+    store, bridge, memory, receipt = system
+    dialogue = [
+        event('Can you investigate why the server uses so much RAM?', 'request'),
+        event('What can my admin tools do?', 'tools'),
+        event('Why is this conversation in notes?', 'storage'),
+        event('Why did you claim that without evidence?', 'dispute'),
+        event('I prefer plain-language explanations.', 'preference'),
+        event('Calls fail just after Bluetooth connects. Can you investigate?', 'support'),
+        event('I will look into that.', 'reply', 'output'),
+    ]
+    expected = {
+        'request': ('Requested investigation of high server RAM usage.', 'relevant'),
+        'tools': ('Asked what their admin tools do.', 'assistant_capability'),
+        'storage': ('Asked why conversation is saved in notes.', 'assistant_capability'),
+        'dispute': ('Disputed the assistant answer and its evidence.', 'assistant_capability'),
+        'preference': ('Prefers plain-language explanations.', 'relevant'),
+        'support': ('Reported calls failing after Bluetooth connection and requested investigation.', 'relevant'),
+    }
+    async def classified(messages):
+        body = json.loads(messages[-1]['content'])
+        return {'updates': [dict(text=expected[e['event_id']][0], source_event_id=e['event_id'],
+                                 evidence=e['text'], confidence='clear', relevance=expected[e['event_id']][1],
+                                 kind='fact', due_date=None)
+                            for e in body['events'] if e['direction'] == 'input']}
+    memory.generate = classified
+    ledger = RequestLedger(tmp_path / 'calls.db')
+    try:
+        for e in dialogue:
+            ledger.append_transcript({**e, 'session_id': 'call', 'provider': 'test'})
+        await memory.checkpoint(receipt['id'], dialogue)
+        result = await memory.finalize(receipt['id'])
+        notes = store.read('default', store.caller_id(NUMBER))
+        assert result['status'] == 'saved' and result['saved_updates'] == 3
+        for text, relevance in expected.values():
+            assert (text in notes) is (relevance == 'relevant')
+        assert 'completed' not in notes and 'I will look into that.' not in notes
+        assert [e['text'] for e in ledger.transcript('call')['events']] == [e['text'] for e in dialogue]
+    finally:
+        ledger.close()
+
+
 async def test_extraction_requires_actual_caller_quote_without_storing_quote(system):
     store, bridge, memory, receipt = system
     async def invented(messages):

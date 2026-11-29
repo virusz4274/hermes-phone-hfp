@@ -2,6 +2,9 @@
 
 Security fixes are made on `main`. Update to the latest `main` before reporting
 a problem; older commits are not maintained as separate branches.
+Before upgrading an older installation, review the explicit
+[clean-install requirement](docs/maintenance.md#clean-install-boundary).
+Pulling source alone does not replace the running package.
 
 Use GitHub's **Security → Report a vulnerability** on this repository for private
 reports when available. If private reporting is unavailable, open an issue asking

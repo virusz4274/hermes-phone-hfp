@@ -33,15 +33,22 @@ def test_enrollment_gate_is_time_bounded_and_first_device_wins(monkeypatch, tmp_
 def test_service_env_phone_update_is_atomic_and_deduplicates(tmp_path):
     path = tmp_path / "hfp-mcp.env"
     path.write_text(
+        "# Operator settings\n"
         "HFP_MCP_HOST=127.0.0.1\n"
+        "HFP_AT_DIAL_TIMEOUT_SECONDS=15\n"
         "HFP_PHONE_ADDRESS=11:11:11:11:11:11\n"
+        "HFP_PHONE_DEFAULT_ADDRESS=33:33:33:33:33:33\n"
+        "HFP_PHONE_DEFAULT_ADDRESS=44:44:44:44:44:44\n"
         "HFP_PHONE_ADDRESS=22:22:22:22:22:22\n",
         encoding="utf-8",
     )
 
     enrollment.set_phone_in_service_env(path, "aa:bb:cc:dd:ee:ff")
 
-    lines = path.read_text(encoding="utf-8").splitlines()
-    assert lines.count("HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF") == 1
-    assert lines.count("HFP_PHONE_DEFAULT_ADDRESS=AA:BB:CC:DD:EE:FF") == 1
+    assert path.read_text(encoding="utf-8") == (
+        "# Operator settings\n"
+        "HFP_MCP_HOST=127.0.0.1\n"
+        "HFP_AT_DIAL_TIMEOUT_SECONDS=15\n"
+        "HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n"
+    )
     assert path.stat().st_mode & 0o077 == 0

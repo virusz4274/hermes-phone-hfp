@@ -81,6 +81,47 @@ def test_anonymous_or_memory_disabled_calls_do_not_resume(tmp_path):
     ledger.close()
 
 
+def test_delete_history_removes_source_owned_calls_without_linked_dialogue(tmp_path):
+    ledger = RequestLedger(tmp_path / 'calls.db')
+    store = ConversationStore(ledger)
+    caller = store.open('default', 'alice')
+    other = store.open('default', 'bob')
+    other_profile = store.open('guest', 'alice')
+    calls = [
+        ('summary-only', caller, False),
+        ('unlinked-dialogue', caller, True),
+        ('other-caller', other, True),
+        ('other-profile', other_profile, True),
+    ]
+    try:
+        for call_id, conversation, transcript in calls:
+            with ledger._lock, ledger._db:
+                ledger._db.execute('INSERT INTO phone_call_sources VALUES (?,?,?,?,?,?,?)',
+                    (call_id, conversation['profile'], conversation['caller_id'], 'endpoint',
+                     '+919876543210', 1, time.time()))
+            ledger.save_call_summary(call_id, 'Private dialogue summary')
+            if transcript:
+                ledger.append_transcript({'session_id': call_id, 'provider': 'gemini',
+                    'direction': 'input', 'text': 'Private non-continuity dialogue', 'timestamp': time.time()})
+        # Legacy continuity transcripts may predate trusted source records.
+        legacy = event(caller, 'Legacy linked dialogue', 'legacy-event')
+        ledger.append_transcript(legacy)
+        ledger.save_call_summary(legacy['session_id'], 'Legacy linked summary')
+
+        store.delete(caller)
+
+        for call_id in ('summary-only', 'unlinked-dialogue', legacy['session_id']):
+            assert ledger.get_call_summary(call_id) is None
+            assert ledger._db.execute('SELECT 1 FROM call_transcript WHERE call_id=?', (call_id,)).fetchone() is None
+        for call_id in ('other-caller', 'other-profile'):
+            assert ledger.get_call_summary(call_id) is not None
+            assert ledger._db.execute('SELECT 1 FROM call_transcript WHERE call_id=?', (call_id,)).fetchone()
+        assert {(r[0], r[1]) for r in ledger._db.execute('SELECT profile,caller_id FROM phone_call_sources')} == {
+            ('default', 'bob'), ('guest', 'alice')}
+    finally:
+        ledger.close()
+
+
 class NativeAPI:
     def __init__(self):
         self.started = asyncio.Event()
@@ -133,6 +174,8 @@ async def engine(tmp_path):
     c.route = c.config.resolve(c._number)[0]
     c.binding = {"session_id": "hfp-main", "caller_id": "alice", "persistent": True}
     c.api = NativeAPI()
+    c.capabilities = {"parallel_phone_tasks": True,
+                      "readiness": {"run_identity": {"available": True}}}
     notified = []
     async def notify(result, request_id):
         notified.append(result)

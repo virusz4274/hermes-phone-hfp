@@ -66,16 +66,23 @@ class ConversationStore:
 
     def delete(self, conversation):
         with self.lock, self.db:
-            self.db.execute('DELETE FROM phone_call_sources WHERE profile=? AND caller_id=?',
-                            (conversation['profile'], conversation['caller_id']))
+            # Source provenance covers calls made without conversation continuity
+            # or full transcript retention. Keep it until all owned dialogue and
+            # summaries have been removed; transcript linkage alone misses them.
+            calls = {r[0] for r in self.db.execute(
+                'SELECT call_id FROM phone_call_sources WHERE profile=? AND caller_id=?',
+                (conversation['profile'], conversation['caller_id']))}
             ids = [r[0] for r in self.db.execute("SELECT id FROM phone_conversations WHERE profile=? AND caller_id=?",
                                                 (conversation["profile"], conversation["caller_id"]))]
             for cid in ids:
-                calls = [r[0] for r in self.db.execute("SELECT DISTINCT call_id FROM call_transcript WHERE conversation_id=?", (cid,))]
-                self.db.execute("DELETE FROM call_transcript WHERE conversation_id=?", (cid,))
-                for call in calls:
-                    self.db.execute("DELETE FROM call_summary WHERE call_id=?", (call,))
+                calls.update(r[0] for r in self.db.execute(
+                    "SELECT DISTINCT call_id FROM call_transcript WHERE conversation_id=?", (cid,)))
                 self.db.execute("DELETE FROM phone_conversations WHERE id=?", (cid,))
+            for call in calls:
+                self.db.execute("DELETE FROM call_transcript WHERE call_id=?", (call,))
+                self.db.execute("DELETE FROM call_summary WHERE call_id=?", (call,))
+            self.db.execute('DELETE FROM phone_call_sources WHERE profile=? AND caller_id=?',
+                            (conversation['profile'], conversation['caller_id']))
 
     def recall(self, conversation, *, query="", before_id=None, limit=40, chars=24000, archived=False, byte_limit=None, message_id=None, offset=0):
         if not isinstance(query, str) or len(query) > 500:

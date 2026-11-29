@@ -73,6 +73,7 @@ class WorkflowExecution:
         return {'ok': True, 'status': 'starting'}
 
     async def dial(self, row, purpose):
+        launched = None
         try:
             launched = asyncio.create_task(self.runtime.start_call(row['number'], row['id'], purpose, workflow_brief=True))
             while not launched.done():
@@ -93,6 +94,15 @@ class WorkflowExecution:
         except Exception:
             row['status'] = 'uncertain'
             self.save(row)
+        finally:
+            # asyncio.wait does not cancel its child when this observer stops.
+            # Join it before releasing ownership so call admission cannot keep
+            # running as a detached task after cancellation or a storage error.
+            # The durable uncertain receipt still forbids an automatic redial.
+            if launched is not None:
+                if not launched.done():
+                    launched.cancel()
+                await asyncio.gather(launched, return_exceptions=True)
 
     def outcome(self, key):
         row = self.get(key)

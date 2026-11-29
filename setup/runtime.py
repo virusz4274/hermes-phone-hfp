@@ -4,22 +4,33 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from email.parser import Parser
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import uuid
+import zipfile
+
+
+sys.dont_write_bytecode = True
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 MIN_PYTHON = (3, 11)
 MAX_PYTHON = (3, 13)
 PYTHON_RANGE = f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}–{MAX_PYTHON[0]}.{MAX_PYTHON[1]}"
 RECORD = "hfp-install.json"
+INSTALLATION_EPOCH = 1
 DAEMON_UNIT = "hfp-mcp.service"
 GATEWAY_UNIT = "hermes-gateway.service"
 
@@ -85,14 +96,128 @@ def validate_home(home, launcher):
     return str(home), str(Path(executable).absolute())
 
 
-def validate_fresh(repo):
+def require_current_installation(record):
+    """An update cannot carry data across the clean-install boundary."""
+    if (type(record.get("installation_epoch")) is not int
+            or record["installation_epoch"] != INSTALLATION_EPOCH):
+        raise ValueError(
+            "This breaking change requires a full HFP reset and clean installation. "
+            "Run hfp-mcp reset --check, then reset --apply without --keep-config, "
+            "and install again. Uninstall --apply --purge is also supported. "
+            "No configuration or data was migrated."
+        )
+
+
+def _fresh_path(path):
+    path = Path(path).expanduser().absolute()
+    if ".." in path.parts or any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError("Fresh installation paths must not contain symlinks or traversal")
+    return path
+
+
+def has_hfp_settings(path):
+    """Read only known HFP-owned assignments, not unrelated HFP-prefixed keys."""
+    path = _fresh_path(path)
+    if not path.exists():
+        return False
+    return bool(re.search(
+        r"(?m)^\s*(?:export\s+)?HFP_(?:(?:MCP|HERMES|GEMINI|PHONE|GUEST|AT|ADAPTER|PAIRING)_"
+        r"[A-Za-z_0-9]+|FULL_TRANSCRIPTS|RETENTION_DAYS|DEFAULT_REGION|ADMIN_APPROVAL_MODE|PLAYBACK_ROOTS)\s*=",
+        path.read_text(),
+    ))
+
+
+def validate_fresh(repo, *, user_home=None, hermes_home=None, keep_config=False, management_file=None,
+                   runtime_dir=None):
+    """Require empty HFP storage; a current-epoch reset may retain configuration."""
     alias = repo / ".venv"
     if alias.exists() or alias.is_symlink():
         raise ValueError(
             "This installer requires a fresh checkout without .venv. "
             "Use setup/update.py for the new layout, or follow the clean-reinstall instructions "
-            "for legacy installs. Configuration and data must be retained."
+            "for legacy installs. setup/reset.py --check previews an explicit destructive reset; "
+            "--apply discards HFP configuration and data before a fresh installation."
         )
+    selected_user = user_home is not None
+    user_home = _fresh_path(Path.home() if user_home is None else user_home)
+    state_root = _fresh_path(user_home / ".local/state" if selected_user else
+                             os.environ.get("XDG_STATE_HOME", user_home / ".local/state"))
+    config = _fresh_path(user_home / ".config/hfp-mcp")
+    state = _fresh_path(state_root / "hfp-mcp")
+    if keep_config:
+        receipt = _fresh_path(management_file or os.environ.get("HFP_MCP_MANAGEMENT_FILE")
+                              or state_root / "hfp-mcp-management/state.json")
+        try:
+            info = receipt.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != user_home.stat().st_uid
+                    or info.st_mode & 0o077):
+                raise ValueError
+            saved = json.loads(receipt.read_text())
+            require_current_installation(saved)
+            completed = saved.get("last_operation") or {}
+            selected_home = str(_fresh_path(hermes_home)) if hermes_home is not None else None
+            if (saved.get("format") != 1 or saved.get("repo") != str(Path(repo).absolute())
+                    or saved.get("hermes_home") != selected_home
+                    or saved.get("mode") not in {"not-installed", "uninstalled"}
+                    or saved.get("admissions_closed") is not True or saved.get("operation")
+                    or completed.get("action") not in {"reset", "uninstall"}
+                    or completed.get("complete") is not True):
+                raise ValueError
+        except (OSError, ValueError, TypeError, AttributeError):
+            raise ValueError(
+                "--keep-config cannot cross the clean-install boundary; a completed reset "
+                "of a current installation is required. Run a full reset without --keep-config first."
+            ) from None
+
+    def residual(path, *, allowed=(), empty_ok=True):
+        path = _fresh_path(path)
+        if not path.exists():
+            return
+        if path.is_dir():
+            children = list(path.iterdir())
+            for child in children:
+                _fresh_path(child)
+            if (empty_ok or children) and not any(p.name not in allowed or not p.is_file() for p in children):
+                return
+        raise ValueError(
+            "HFP configuration or data remains; run a full reset or uninstall --purge "
+            "before a clean installation. No files were changed."
+        )
+
+    # Former paths are checked only to prevent accidentally retaining old data.
+    residual(user_home / ".config/hfp-mcp.env")
+    if keep_config:
+        if config.exists() and not config.is_dir():
+            raise ValueError("The HFP configuration directory must be a directory")
+        residual(state, allowed=("control.token",))
+    else:
+        residual(config)
+        residual(state)
+    runtime_root = _fresh_path(runtime_dir or (f"/run/user/{user_home.stat().st_uid}" if selected_user else
+                               os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{user_home.stat().st_uid}")))
+    residual(runtime_root / "hfp-mcp")
+    selected_home = hermes_home or os.environ.get("HERMES_HOME") or user_home / ".hermes"
+    selected_home = _fresh_path(selected_home)
+    homes = [selected_home]
+    profiles = _fresh_path(selected_home / "profiles")
+    if profiles.exists():
+        homes.extend(_fresh_path(p) for p in profiles.iterdir() if not p.name.startswith(".") and p.is_dir())
+    for home in homes:
+        for relative in ("hfp-phone", "hfp-phone-backups", "plugins/hfp-phone", "plugins/hfp-call-awareness",
+                         "skills/communications/phone-call-operations"):
+            residual(home / relative, empty_ok=False)
+        plugins = _fresh_path(home / "plugins")
+        if plugins.exists():
+            for path in plugins.glob("hfp-phone.backup-*"):
+                residual(path, empty_ok=False)
+        scripts = _fresh_path(home / "scripts")
+        if scripts.exists():
+            for pattern in ("hfp-phone-*.py", "hfp-reminder-*.py"):
+                for path in scripts.glob(pattern):
+                    residual(path)
+        env = _fresh_path(home / ".env")
+        if not keep_config and has_hfp_settings(env):
+            raise ValueError("HFP profile configuration remains; complete a full reset before installing")
 
 
 def read_installation(repo):
@@ -117,27 +242,115 @@ def read_installation(repo):
     return target, record
 
 
+def validate_update_lock(repo, descriptor):
+    path = Path(repo) / ".hfp-update.lock"
+    if path.is_symlink():
+        raise ValueError("Refusing a symlinked installation lock")
+    info, expected = os.fstat(descriptor), path.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or (info.st_dev, info.st_ino) != (expected.st_dev, expected.st_ino)):
+        raise ValueError("Invalid inherited installation lock")
+    os.set_inheritable(descriptor, False)
+
+
+def _require_borrowed_lock_held(repo):
+    """An explicit marker and matching inode do not prove a parent holds flock."""
+    probe = os.open(Path(repo) / ".hfp-update.lock", os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        validate_update_lock(repo, probe)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        # This independent description could acquire the file, so nobody held
+        # the supposed parent lock. Release only this probe and refuse adoption.
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        raise ValueError("The parent installation lock is not held")
+    finally:
+        os.close(probe)
+
+
 @contextmanager
-def update_lock(repo):
-    with (repo / ".hfp-update.lock").open("a") as handle:
+def update_lock(repo, *, inherited_fd=None, borrowed_fd=None, handoff=False):
+    if inherited_fd is not None and borrowed_fd is not None:
+        raise ValueError("Choose one installation lock handoff")
+    path = Path(repo) / ".hfp-update.lock"
+    if borrowed_fd is not None:
+        # sudo and runuser preserve stdin. Duplication retains the parent's
+        # locked open-file description without taking ownership of its fd.
+        descriptor = os.dup(borrowed_fd)
+    elif inherited_fd is None:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    else:
+        descriptor = inherited_fd
+    try:
+        validate_update_lock(repo, descriptor)
+        if borrowed_fd is not None:
+            _require_borrowed_lock_held(repo)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with os.fdopen(descriptor, "a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("Another installation or update is running") from exc
         try:
-            yield
+            yield handle
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            # LOCK_UN affects every descriptor for this open-file description,
+            # including the outer CLI's lock spanning the privileged installer.
+            # A borrower closes only its duplicate; the parent releases its lock.
+            # The public install may be interrupted while its privileged child
+            # is still exiting. Closing the owner instead keeps a handed-off
+            # lock held until the final child descriptor has also been closed.
+            if borrowed_fd is None and not handoff:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def source_revision(repo):
-    if not shutil.which("git"):
-        return None, None
-    result = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
-    if result.returncode:
-        return None, None
-    dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
-    return result.stdout.strip(), bool(dirty.stdout.strip())
+@lru_cache(maxsize=1)
+def identity_helpers():
+    """Load the dependency-free source helper without importing the daemon."""
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/hfp_mcp/build_identity.py"))
+
+
+def wheel_identity(wheel):
+    """Read the code identity frozen into the installed bytes, never live Git."""
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            names = archive.namelist()
+            stamp = "hfp_mcp/_build_identity.json"
+            metadata = [name for name in names if name.startswith("hfp_mcp-")
+                        and name.endswith(".dist-info/METADATA")]
+            if names.count(stamp) != 1 or len(metadata) != 1:
+                raise ValueError("Application wheel has missing or ambiguous identity metadata")
+            saved = json.loads(archive.read(stamp))
+            headers = Parser().parsestr(archive.read(metadata[0]).decode())
+            versions = headers.get_all("Version", [])
+        if (not isinstance(saved, dict) or type(saved.get("format")) is not int or saved["format"] != 1
+                or len(versions) != 1 or headers.get_all("Name", []) != ["hfp-mcp"]
+                or saved.get("version") != versions[0]):
+            raise ValueError("Application wheel identity does not match its package version")
+        identity = identity_helpers()["normalize_identity"](saved)
+        if (not identity.get("version") or not identity.get("content_digest")
+                or any(identity.get(key) != saved.get(key) for key in (
+                    "version", "commit", "dirty", "content_digest"))):
+            raise ValueError("Application wheel identity is invalid")
+        return identity
+    except (OSError, KeyError, UnicodeError, zipfile.BadZipFile, json.JSONDecodeError):
+        raise ValueError("Application wheel identity is unavailable; rebuild from the complete source checkout") from None
+
+
+def environment_record(info, extras, home, launcher, wheel):
+    identity = wheel_identity(wheel)
+    return {
+        "format": 1, **info, "installation_epoch": INSTALLATION_EPOCH, "extras": extras,
+        "hermes_home": home, "hermes_launcher": launcher,
+        "package_version": identity["version"], "build_identity": identity,
+        "git_commit": identity.get("commit"), "git_dirty": identity.get("dirty"),
+        "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+    }
 
 
 def build_environment(repo, info, extras, home=None, launcher=None):
@@ -161,13 +374,9 @@ def build_environment(repo, info, extras, home=None, launcher=None):
         run([python, "-I", "-m", "pip", "install", "--disable-pip-version-check", "--no-input", requirement])
         check_dependencies(python, extras)
         smoke_environment(python, gemini="gemini-live" in extras)
-        revision, dirty = source_revision(repo)
-        record = {
-            "format": 1, **info, "extras": extras,
-            "hermes_home": home, "hermes_launcher": launcher,
-            "git_commit": revision, "git_dirty": dirty,
-            "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
-        }
+        record = environment_record(info, extras, home, launcher, wheel)
+        from setup.management import state_path
+        record["management_file"] = str(state_path())
         path = candidate / RECORD
         path.write_text(json.dumps(record, indent=2) + "\n")
         path.chmod(0o600)
@@ -310,9 +519,9 @@ try:
         result = {'idle': call_state == 'idle' and controller_idle and not active and not firing,
                   'tasks_unavailable': unavailable}
     else:
-        base = (config.daemon_url or f'http://127.0.0.1:{config.port}').removesuffix('/mcp').rstrip('/')
-        if mode == 'daemon':
-            path = '/readyz' if config.device_address else '/healthz'
+        base = (config.daemon_url or f'http://127.0.0.1:{config.port}').rstrip('/').removesuffix('/mcp')
+        if mode in {'daemon', 'daemon-live'}:
+            path = '/readyz' if mode == 'daemon' and config.device_address else '/healthz'
             with urlopen(Request(base + path), timeout=5) as response:
                 result = json.load(response)
             if not result.get('ok'): raise ValueError('daemon not ready')
@@ -345,10 +554,14 @@ def main():
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--python", default="/usr/bin/python3")
     parser.add_argument("--with-gemini", action="store_true")
+    parser.add_argument("--keep-config", action="store_true")
     parser.add_argument("--hermes-home", type=Path)
     parser.add_argument("--hermes", default="hermes")
     parser.add_argument("--environment", type=Path)
+    parser.add_argument("--lock-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.lock_stdin and (args.action != "prepare" or os.environ.get("HFP_MCP_INSTALL_LOCK_STDIN") != "1"):
+        parser.error("The stdin lock handoff requires the managed installer preparation")
     repo = args.repo.resolve()
     try:
         if args.action == "activate":
@@ -356,8 +569,8 @@ def main():
                 parser.error("activate requires --environment")
             activate(repo, args.environment.absolute())
         else:
-            with update_lock(repo):
-                validate_fresh(repo)
+            with update_lock(repo, borrowed_fd=0 if args.lock_stdin else None):
+                validate_fresh(repo, hermes_home=args.hermes_home, keep_config=args.keep_config)
                 info = probe_python(args.python, native=True)
                 home, launcher = validate_home(args.hermes_home, args.hermes)
                 extras = ["daemon"] + (["gemini-live"] if args.with_gemini else [])

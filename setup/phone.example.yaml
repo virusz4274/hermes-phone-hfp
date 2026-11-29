@@ -1,3 +1,4 @@
+# Install as ~/.config/hfp-mcp/routing.yaml; keep credentials in the adjacent .env.
 # Replace the calling number; merge phone into any existing config.
 # Optional guest blocks require a restricted profile: docs/phone-routing.md.
 phone:
@@ -8,7 +9,7 @@ phone:
     personal:
       profile: default
       url: http://127.0.0.1:8642
-      # Variable names, not secrets. Set their values in ~/.config/hfp-mcp.env.
+      # Variable names, not secrets. Set their values in ~/.config/hfp-mcp/.env.
       # Match Hermes .env: API_SERVER_KEY and HFP_HERMES_BRIDGE_KEY respectively.
       token_env: HFP_HERMES_API_KEY
       bridge_token_env: HFP_HERMES_BRIDGE_KEY

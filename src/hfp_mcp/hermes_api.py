@@ -12,7 +12,7 @@ import httpx
 from .routing import Endpoint
 from .hermes_compat import REQUIRED_RUN_FEATURES
 
-TERMINAL = {"completed", "failed", "cancelled"}
+TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 REQUIRED = REQUIRED_RUN_FEATURES
 
 
@@ -53,7 +53,7 @@ class HermesAPI:
         return bridge
 
     async def bind(
-        self, call_id: str, number: str | None, endpoint: str, policy: str, *, parent_binding_id=None, outbound=False, memory_closeout=False
+        self, call_id: str, number: str | None, endpoint: str, policy: str, *, parent_binding_id=None, outbound=False, memory_closeout=False, foreground=False
     ) -> dict:
         return await self.request(
             "POST",
@@ -66,12 +66,13 @@ class HermesAPI:
                 "policy": policy,
                 **({"outbound": True} if outbound else {}),
                 **({"memory_closeout": True} if memory_closeout else {}),
+                **({"foreground": True} if foreground else {}),
                 **({"parent_binding_id": parent_binding_id} if parent_binding_id else {}),
             },
         )
 
     async def revoke(self, session_id: str):
-        await self.request("DELETE", f"v1/hfp/bindings/{session_id}", bridge=True)
+        return await self.request("DELETE", f"v1/hfp/bindings/{session_id}", bridge=True)
 
     async def caller_notes(self, number, *, notes=None, expected_revision=None):
         return await self.request("POST", "v1/hfp/caller-notes/" + ("read" if notes is None else "update"),
@@ -118,14 +119,19 @@ class HermesAPI:
         revoke=None,
         binding_id=None,
         on_started=None,
+        foreground=False,
     ) -> AsyncIterator[dict]:
         payload = {"input": text, "session_id": session_id}
         if history:
             payload["conversation_history"] = history
-        headers = {
-            "Idempotency-Key": request_id,
-            "X-Hermes-Session-Key": f"hfp:{self.endpoint.profile}:{caller_id}",
-        }
+        headers = {"Idempotency-Key": request_id}
+        if foreground:
+            # The request owns a fresh native root. A shared routing key could
+            # otherwise resolve this call's execution to another request's root.
+            headers["X-HFP-Foreground"] = session_id
+            headers["X-HFP-Bridge-Token"] = self.endpoint.secret(True)
+        else:
+            headers["X-Hermes-Session-Key"] = f"hfp:{self.endpoint.profile}:{caller_id}"
         if binding_id:
             headers["X-HFP-Binding"] = binding_id
             headers["X-HFP-Bridge-Token"] = self.endpoint.secret(True)
@@ -157,34 +163,58 @@ class HermesAPI:
             self.run_id = run["run_id"]
             if on_started:
                 on_started(run)
+            last_seq = -1
             for reconnect in range(3):
                 try:
                     async with self.http.stream(
-                        "GET", f"v1/runs/{self.run_id}/events"
+                        "GET", f"v1/runs/{self.run_id}/events",
+                        headers={"Last-Event-ID": str(last_seq)} if last_seq >= 0 else {},
                     ) as response:
                         response.raise_for_status()
-                        data, event_name = [], ""
+                        data, event_name, event_id = [], "", ""
                         async for line in response.aiter_lines():
                             if line.startswith("event:"):
                                 event_name = line[6:].strip()
+                            elif line.startswith("id:"):
+                                event_id = line[3:].strip()
                             elif line.startswith("data:"):
                                 data.append(line[5:].strip())
-                            elif not line and data:
+                            elif not line:
                                 raw = "\n".join(data)
-                                data = []
+                                data, frame_name, frame_id = [], event_name, event_id
+                                event_name, event_id = "", ""
+                                if not raw:
+                                    continue
                                 if raw != "[DONE]":
                                     event = json.loads(raw)
+                                    # Native Runs streams replay retained events on
+                                    # every attachment. Resume after the last event
+                                    # delivered, and tolerate an overlapping replay
+                                    # without repeating speech or approval prompts.
+                                    seq = event.get("seq")
+                                    if frame_id.isdecimal():
+                                        seq = int(frame_id)
+                                    if type(seq) is int and seq >= 0:
+                                        if seq <= last_seq:
+                                            continue
+                                        last_seq = seq
                                     event.setdefault(
-                                        "type", event.get("event") or event_name
+                                        "type", event.get("event") or frame_name
                                     )
                                     yield event
                 except (httpx.TransportError, httpx.HTTPStatusError):
                     pass
-                state = await self.request("GET", f"v1/runs/{self.run_id}")
-                if state.get("status") in TERMINAL:
-                    finished = True
-                    yield {"type": "result", **state}
-                    return
+                try:
+                    state = await self.request("GET", f"v1/runs/{self.run_id}")
+                except httpx.TransportError:
+                    # The status read can share the outage that dropped SSE.
+                    # Preserve the admitted identity and its reconnect budget.
+                    pass
+                else:
+                    if state.get("status") in TERMINAL:
+                        finished = True
+                        yield {"type": "result", **state}
+                        return
                 # Reattach to the existing run; never resubmit the user action.
                 await asyncio.sleep(0.25 * (reconnect + 1))
             raise RuntimeError(

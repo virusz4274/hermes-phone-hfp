@@ -6,19 +6,62 @@ import importlib
 import shutil
 
 
+class RunIdentityUnavailable(PermissionError):
+    """An exact accessor failed, rather than reporting no active API request."""
+
+
+def run_identity_readiness() -> dict:
+    """Inspect exact admitted-request accessors without starting an execution.
+
+    Approval routes and provider request IDs are not accepted Runs identities.
+    Keep dependent features unavailable until Hermes supplies the accessor.
+    """
+    try:
+        execution = importlib.import_module("gateway.session_api_turn")
+    except ImportError:
+        execution = None
+    available = callable(getattr(execution, "current_api_request_id", None)) or (
+        callable(getattr(execution, "current_api_run_id", None))
+        and callable(getattr(getattr(execution, "api_execution", None), "get", None))
+    )
+    return {
+        "available": available,
+        "missing": [] if available else ["gateway.session_api_turn.current_api_request_id"],
+    }
+
+
 def current_run_id() -> str:
     """Read execution identity, never the latest run for a conversation route."""
+    def admitted(value):
+        if value is None:
+            raise PermissionError('API execution has no admitted run identity')
+        if not isinstance(value, str) or not value:
+            raise RunIdentityUnavailable('API execution has malformed admitted run identity')
+        return value
+
+    def read(getter):
+        try:
+            return getter()
+        except Exception as exc:
+            raise RunIdentityUnavailable('API execution identity is unavailable') from exc
+
+    try:
+        from gateway.session_api_turn import current_api_request_id
+    except ImportError:
+        pass
+    else:
+        # Presence of the exact accessor opts into its authority contract.
+        # A missing execution must not fall back to a reusable approval route.
+        return admitted(read(current_api_request_id))
     try:
         from gateway.session_api_turn import api_execution, current_api_run_id
     except ImportError:
         # Older direct Runs execution used its run ID as the approval key.
         pass
     else:
-        if api_execution.get() is not None:
-            run_id = current_api_run_id()
-            if not run_id:
-                raise PermissionError('API execution has no admitted run identity')
-            return run_id
+        if read(api_execution.get) is not None:
+            return admitted(read(current_api_run_id))
+        raise PermissionError('API execution has no admitted run identity')
     from tools.approval_context import get_current_session_key
     return get_current_session_key()
 
@@ -46,7 +89,7 @@ def validate_gateway_destination(destination: dict) -> None:
     if not any(t['id'] == destination['platform'] for t in cron_delivery_targets()):
         raise ValueError('The scheduled Hermes gateway is no longer configured or enabled')
 
-TESTED_HERMES_COMMIT = "085f562af53a6fedadac3681e2c498fc71316132"
+TESTED_HERMES_COMMIT = "c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0"
 REQUIRED_RUN_FEATURES = frozenset(
     {
         "run_submission",
@@ -56,16 +99,6 @@ REQUIRED_RUN_FEATURES = frozenset(
         "run_approval_response",
     }
 )
-SESSION_METHODS = (
-    "create_session",
-    "get_session",
-    "resolve_resume_session_id",
-    "get_messages_as_conversation",
-    "delete_session",
-    "close",
-)
-
-
 def require_plugin_context(ctx):
     missing = [
         name
@@ -79,16 +112,33 @@ def require_plugin_context(ctx):
 
 
 def native_readiness(adapter=None) -> dict:
+    """Inspect the current storage contracts without opening any profile store."""
     missing = []
-    try:
-        db = importlib.import_module("hermes_state").SessionDB
-        missing = [
-            f"SessionDB.{name}"
-            for name in SESSION_METHODS
-            if not callable(getattr(db, name, None))
-        ]
-    except (ImportError, AttributeError):
-        missing = ["SessionDB"]
+    surfaces = (
+        ("persistence_assembly", None,
+         ("profile_scope", "open_persistence", "open_persistence_reader", "store_exists")),
+        ("persistence.conversation.sessions", "SessionRepository", ("create", "get", "delete")),
+        ("persistence.conversation.sessions", None, ("NewSession",)),
+        ("persistence.conversation.messages", "MessageRepository", ("read_conversation",)),
+        ("persistence.conversation.messages", "ConversationMessage", ("as_openai_message",)),
+        ("persistence.conversation.lineage", "LineageRepository",
+         ("resolve_resume_target", "chain")),
+        ("session_retention", None, ("after_sessions_removed",)),
+        ("gateway.session_ingress_media", None, ("native_inputs_root",)),
+    )
+    for module_name, owner, methods in surfaces:
+        label = f"{module_name}.{owner}" if owner else module_name
+        try:
+            surface = importlib.import_module(module_name)
+            if owner:
+                surface = getattr(surface, owner)
+        except (ImportError, AttributeError):
+            missing.append(label)
+            continue
+        missing.extend(
+            f"{label}.{name}" for name in methods
+            if not callable(getattr(surface, name, None))
+        )
     session_ok = not missing
     adapter_ok = adapter is not None and callable(
         getattr(adapter, "_profile_scope", None)
@@ -97,10 +147,14 @@ def native_readiness(adapter=None) -> dict:
     if session_ok and adapter_ok and callable(getattr(adapter, "_create_agent", None)):
         try:
             agent = importlib.import_module("run_agent").AIAgent
+            manual = importlib.import_module("agent.conversation_compression_manual")
+            compression = importlib.import_module("agent.conversation_compression")
             compact_ok = all(
                 callable(getattr(agent, name, None))
                 for name in ("_compress_context", "close")
-            )
+            ) and all(callable(getattr(manual, name, None))
+                      for name in ("CompressRequest", "compress_now")) and callable(
+                getattr(compression, "finalize_context_engine_compression_notification", None))
         except (ImportError, AttributeError):
             pass
     return {

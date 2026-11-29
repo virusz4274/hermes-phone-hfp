@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import sys
+
+import pytest
 
 
 _HELPER_PATH = Path(__file__).resolve().parents[1] / "setup" / "render_hfp_env.py"
@@ -67,6 +74,24 @@ def test_fresh_environment_stays_canonical_when_installer_runs_again():
         assert obsolete not in rerendered
 
 
+def test_preserved_environment_can_sync_token_without_migration(tmp_path):
+    environment = tmp_path / "service.env"
+    token = "synthetic-token-" + "x" * 40
+    original = '# Operator formatting\nHFP_MCP_BEARER_TOKEN="' + token + '"\nHFP_PHONE_DEFAULT_ADDRESS=leave-untouched\n'
+    environment.write_text(original)
+    environment.chmod(0o600)
+    before = (environment.read_bytes(), environment.stat().st_ino, environment.stat().st_mtime_ns)
+    output = tmp_path / "state/control.token"
+    result = subprocess.run([sys.executable, "-B", str(_HELPER_PATH), "--migrate-env", str(environment),
+                             "--preserve-env", "--sync-token-file", str(output)],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert not result.stdout and token not in result.stderr
+    assert (environment.read_bytes(), environment.stat().st_ino, environment.stat().st_mtime_ns) == before
+    assert output.read_text() == token + "\n"
+    assert output.stat().st_mode & 0o777 == 0o600
+
+
 def test_unversioned_environment_does_not_gain_obsolete_settings():
     rendered, _ = render_hfp_env.migrate_env_content(
         "HFP_MCP_PORT=9000\n", "phone.example", token="t" * 48
@@ -74,6 +99,34 @@ def test_unversioned_environment_does_not_gain_obsolete_settings():
     assert "HFP_MCP_DAEMON_URL=http://127.0.0.1:9000/mcp" in rendered
     for obsolete in ("HFP_PHONE_MCP_TOKEN", "HFP_PHONE_MCP_URL", "HFP_PHONE_STATUS_URL"):
         assert obsolete not in rendered
+
+
+@pytest.mark.parametrize("marker", ("", "# hfp-mcp migration-version=2\n"))
+def test_environment_migration_removes_unused_phone_alias(marker):
+    retained = (
+        "# Operator settings\n"
+        "HFP_MCP_HOST=127.0.0.1\n"
+        f"HFP_MCP_BEARER_TOKEN={'t' * 48}\n"
+        "HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n"
+        "HFP_AT_DIAL_TIMEOUT_SECONDS=15\n"
+        'HFP_GEMINI_API_KEY="provider-secret"\n'
+    )
+    content = (
+        marker + retained
+        + "HFP_PHONE_DEFAULT_ADDRESS=11:22:33:44:55:66\n"
+        + "HFP_PHONE_DEFAULT_ADDRESS=22:33:44:55:66:77\n"
+    )
+
+    migrated, changed = render_hfp_env.migrate_env_content(content, "phone.example")
+
+    assert changed is True
+    assert "HFP_PHONE_DEFAULT_ADDRESS" not in migrated
+    assert retained in migrated
+    if marker:
+        assert migrated == marker + retained
+    repeated, changed_again = render_hfp_env.migrate_env_content(migrated, "phone.example")
+    assert changed_again is False
+    assert repeated == migrated
 
 
 def test_migrate_env_content_adds_missing_newer_defaults():
@@ -176,9 +229,10 @@ def test_installer_supports_wireplumber_04_and_05_formats():
     root = Path(__file__).resolve().parents[1]
     script = (root / "setup/install.sh").read_text()
 
-    assert "dpkg --compare-versions" in script
-    assert "/etc/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua" in script
-    assert "/etc/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf" in script
+    from setup import host_lifecycle
+    assert "host_lifecycle.py" in script
+    assert host_lifecycle.FILES["wireplumber04"] == "etc/wireplumber/bluetooth.lua.d/90-hfp-mcp.lua"
+    assert host_lifecycle.FILES["wireplumber05"] == "etc/wireplumber/wireplumber.conf.d/90-hfp-mcp.conf"
     assert (root / "setup/90-hfp-mcp.lua").exists()
     lua_policy = (root / "setup/90-hfp-mcp.lua").read_text()
     assert 'bluez_monitor.properties["bluez5.roles"] =' in lua_policy
@@ -191,7 +245,11 @@ def test_installer_renders_dbus_policy_for_the_exact_service_account():
     policy = (root / "setup/bluetooth-policy.conf").read_text()
 
     assert 'policy user="__SERVICE_USER__"' in policy
-    assert 'sed "s/__SERVICE_USER__/$SERVICE_USER/g"' in script
+    assert '"$SCRIPT_DIR/host_lifecycle.py"' in script
+    from setup import host_lifecycle
+    rendered = host_lifecycle.policy_template(root, "fixture-service")
+    assert b'policy user="fixture-service"' in rendered
+    assert b"__SERVICE_USER__" not in rendered
 
 
 def test_installer_verifies_daemon_liveness_and_user_local_hermes():
@@ -201,4 +259,40 @@ def test_installer_verifies_daemon_liveness_and_user_local_hermes():
 
     assert 'hfp-mcp" wait-live --timeout 90' in script
     assert "setup/install_hermes.py" in script
-    assert "HFP_PHONE_DEFAULT_ADDRESS" not in script  # atomic helper owns both keys
+    assert "HFP_PHONE_DEFAULT_ADDRESS" not in script
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_shell_install_patch_preview_is_read_only(tmp_path, enabled):
+    root = Path(__file__).resolve().parents[1]
+    repo = tmp_path / 'source'
+    (repo / 'setup').mkdir(parents=True)
+    (repo / 'src/hfp_mcp').mkdir(parents=True)
+    shutil.copy2(root / 'setup/install.sh', repo / 'setup/install.sh')
+    (repo / 'src/hfp_mcp/server.py').write_text('# readable source\n')
+    (repo / 'setup/__init__.py').write_text('')
+    (repo / 'setup/host_config.py').write_text('pass\n')
+    (repo / 'setup/runtime.py').write_text('def validate_home(home, launcher):\n    return home, launcher\n')
+    (repo / 'setup/management.py').write_text('def validate_launcher(repo):\n    pass\n')
+    (repo / 'setup/hermes_patch.py').write_text(
+        'def plan(home, launcher, *, enable=False):\n'
+        '    return {"root": "disposable-checkout"} if enable else None\n')
+    home = tmp_path / 'hermes'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model: unchanged\n')
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    systemctl = fake_bin / 'systemctl'
+    systemctl.write_text('#!/bin/sh\nexit 1\n')
+    systemctl.chmod(0o700)
+    before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    env = {**os.environ, 'PATH': str(fake_bin) + os.pathsep + os.environ.get('PATH', ''),
+           'SERVICE_USER': pwd.getpwuid(os.getuid()).pw_name, 'PYTHONDONTWRITEBYTECODE': '1'}
+    command = ['bash', str(repo / 'setup/install.sh'), '--check', '--hermes-home', str(home)]
+    if enabled:
+        command.append('--patch-hermes')
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert ('run-identity patch selected' in result.stdout) is enabled
+    after = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    assert after == before

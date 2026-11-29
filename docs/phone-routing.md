@@ -6,9 +6,24 @@ For a first installation, follow [Installation](install.md). This reference cove
 
 Run one `hfp-mcp` Bluetooth owner. Its in-process controller selects the caller's route, establishes an authenticated Hermes session binding, then starts Gemini Live or classic voice. The selected Hermes gateway owns agent execution.
 
+On the current stock Hermes target, Gemini supports one call-bound foreground
+`ask_hermes` request at a time. Background/parallel tasks, classic voice (including
+fallback), and agent follow-up decisions require verified exact run identity.
+The optional managed repair supplies it on the supported revision; see
+[current capabilities and patch requirements](compatibility.md#deferred-run-identity).
+
 `phone.version: 1` in the daemon YAML enables routing. Without a `phone` section the daemon serves low-level MCP clients without an automatic phone assistant. Routes are loaded at service startup; active calls never change profile or permission policy in place.
 
-The daemon and phone plugin must read equivalent phone routing configuration. The Hermes installer selects the existing routing path or the default `~/.config/hfp-mcp/config.yaml` and writes `HFP_MCP_CONFIG` in both local environment files. Use its `--phone-config` option for a custom path. On separate hosts, keep the routing content equivalent and use the appropriate local path on each host. Keep secrets outside YAML.
+The daemon and phone plugin must read equivalent phone routing configuration. The Hermes installer selects the explicit existing routing path or the default `~/.config/hfp-mcp/routing.yaml` and writes `HFP_MCP_CONFIG` in both local environment files. Use its `--phone-config` option for a custom path. On separate hosts, keep the routing content equivalent and use the appropriate local path on each host. Keep secrets outside YAML.
+
+The daemon environment is `~/.config/hfp-mcp/.env`; it sits beside
+`routing.yaml`. Older installations must complete
+[the full reset and clean install](maintenance.md#clean-install-boundary)
+before upgrading. HFP settings, credentials and history are cleared; no automatic
+migration or legacy fallback is provided. Later updates within the new
+installation generation preserve data normally.
+The YAML schema is unchanged, including optional `server`, `bluetooth` and
+`privacy` sections.
 
 Each endpoint names an existing Hermes profile, API base URL, API-token environment variable, and a **different** phone-binding-token environment variable. Use random secrets of at least 32 characters. The bridge token is for daemon-to-plugin authorization and must not be exposed as an agent tool argument.
 
@@ -23,7 +38,7 @@ In the example, admin callers use personal tools with normal approvals, known ca
 For a default-profile endpoint:
 
 ```dotenv
-# Daemon environment (~/.config/hfp-mcp.env)
+# Daemon environment (~/.config/hfp-mcp/.env)
 HFP_HERMES_API_KEY=<at-least-32-random-characters>
 HFP_HERMES_BRIDGE_KEY=<different-at-least-32-random-characters>
 HFP_GEMINI_API_KEY=<your-gemini-key-if-used>
@@ -114,10 +129,10 @@ API_SERVER_ENABLED=true
 API_SERVER_PORT=8643
 API_SERVER_KEY=<guest-api-secret>
 HFP_GUEST_BRIDGE_KEY=<guest-binding-secret>
-HFP_MCP_CONFIG=/absolute/path/to/.config/hfp-mcp/config.yaml
+HFP_MCP_CONFIG=/absolute/path/to/.config/hfp-mcp/routing.yaml
 ```
 
-Use the same shared routing path as the daemon. In `~/.config/hfp-mcp.env`, add:
+Use the same shared routing path as the daemon. In `~/.config/hfp-mcp/.env`, add:
 
 ```dotenv
 HFP_GUEST_API_KEY=<same-guest-api-secret>
@@ -259,6 +274,15 @@ Gemini inspects the returned content and follows continuation pages before repor
 no match. Saved notes, including manually entered notes, do not establish that a
 call happened; use call records or retained transcripts to verify that separately.
 Starting a new conversation preserves saved notes and configured caller access.
+
+You can ask in ordinary language: "Why did this number call?", "Who called and
+what did they want?", or "Did any caller mention the delivery?" Gemini uses
+saved notes for remembered facts and call records to identify a particular call.
+Call records contain IDs, times and event counts, not a reliable synopsis of why
+someone called. For a specific call's purpose, it uses source-linked notes or
+retained transcript text and explains when there is insufficient evidence.
+Admin lookup is read-only and cannot edit another caller's notes or access
+profiles outside the configured owner scope.
 
 ### Outgoing calls with a purpose
 
@@ -537,7 +561,8 @@ admin policy and profile.
 ### Automatic call memory closeout
 
 For routes with `remember: true` and caller-note write permission, the controller
-extracts useful facts, decisions, and commitments during the call and finishes
+extracts useful facts, preferences, substantive requests, reasons for calling,
+decisions and commitments during the call and finishes
 saving after hangup. The conversational agent does not need to invoke a notes
 tool. This works with Gemini and classic voice, with or without continuity.
 Extraction uses the routed Hermes profile's tools-disabled auxiliary model path
@@ -555,15 +580,27 @@ Extraction requires an exact caller quote and an assessment of confidence and
 relevance, including near-term plans and delivery updates. Uncertain fragments,
 conversational filler, and assistant-capability
 discussion are excluded from notes; enabled transcripts still retain the dialogue.
+The extraction instructions distinguish a genuine support request from a question
+about the assistant's tools, permissions or storage, and ask the model to condense
+repeated requests rather than record each conversational turn.
 These semantic assessments depend on the model and cannot guarantee perfect
 recognition. A recorded request does not mean the requested action was completed.
 
 Notes and transcripts serve different purposes. Notes provide quick, dated
 updates; enabled transcripts retain the detailed conversation for exact questions.
 Automatic notes never replace or delete transcripts and do not change transcript
-opt-ins or existing retention. With transcripts disabled, dialogue is processed
-in memory and only extracted facts/checkpoints are persisted. Checkpoints are
+opt-ins or existing retention. With both full transcripts and conversation
+continuity disabled, dialogue is processed in memory and only extracted
+facts/checkpoints are persisted. Checkpoints are
 attempted during the call, with a bounded queue and a final flush on hangup.
+
+Asking "What do you remember about me?" reads the current caller's notes. Asking
+why notes exist or how storage works is an explanation request, not a note update.
+An automatic save may still be pending during the call, so reading notes then can
+show the previous saved state. An explicit successful notes update can save a
+requested fact immediately. Gemini receives the current call's note permissions,
+automatic-save status, continuity mode and full-transcript setting; enabled
+retention alone does not establish that every word was recognized or saved.
 
 Set `phone.timezone` to an IANA timezone such as `Asia/Kolkata`. It defaults to the
 host timezone (UTC if unavailable). Each update includes the originating call,
@@ -702,9 +739,15 @@ the caller specifies another system. Testing the assistant does not imply fictio
 Only caller-established pretend scenarios should be described as fictional in a
 handoff, including when the conversation is in Malayalam or another language.
 
-Without continuity, Gemini cancellation of a pending function revokes that request's
-binding and stops its Hermes run. With continuity, a task is owned independently
-of the initial Gemini function response: submission returns promptly, reporting
+In foreground mode, Gemini cancellation of a pending function revokes that
+request's binding and stops its Hermes run. Hangup also stops the request, even
+when conversation continuity is configured. No background continuation or
+parallel task controls are available in this mode.
+
+With verified exact run identity, requests without continuity retain the same
+call-bound cancellation behavior. With continuity and native task capability,
+a task is owned independently of the initial Gemini function response:
+submission returns promptly, reporting
 whether admission is still pending or confirmed, and completion is delivered as a
 separate task update. Ordinary interruptions stop speech without cancelling the
 task. Hangup stops call-bound work; authorized continued work retains its separate
@@ -716,6 +759,11 @@ reduce unnecessary handoffs and misleading claims, but cannot guarantee model
 compliance or eliminate recognition errors and provider interruptions.
 
 ## Natural task handling
+
+The task controls and continuation behavior in this section require verified
+exact run identity and native task capability, with conversation continuity
+enabled. Without those capabilities, use the foreground request behavior above;
+setting `background_tasks: true` alone does not enable them.
 
 `ask_hermes` infers `relationship`, an optional original `task_id`, and
 `continue_after_call` from the conversation. Ordinary and long requests use the
@@ -784,18 +832,19 @@ Never map every destination to your admin profile.
 
 Inbound calls use the presented caller number. `auto_answer: false` leaves permitted incoming calls unanswered until answered through phone control. Once active, the controller attaches the selected voice backend. It still declines calls without a permitted route.
 
-Check pending actions and resolve one exact approval request from the repository root:
+Check pending actions and resolve one exact approval request:
 
 ```bash
-.venv/bin/hfp-mcp phone status
-.venv/bin/hfp-mcp phone approve --request-id <pending-request-id>
+hfp-mcp phone status
+hfp-mcp phone approve --request-id <pending-request-id>
 # Or deny that request:
-.venv/bin/hfp-mcp phone deny --request-id <pending-request-id>
+hfp-mcp phone deny --request-id <pending-request-id>
 ```
 
 Use the request ID shown in status, not the call ID or run ID. The owner-chat `hfp_phone_approval` tool provides the same operation. Gemini does not grant approval. A rejected, cancelled or uncertain action must not be described as completed.
 
-For commands shown as `hfp-mcp` elsewhere in this reference, activate the repository virtualenv (`source .venv/bin/activate`) or use `.venv/bin/hfp-mcp` explicitly.
+Installation provides `~/.local/bin/hfp-mcp`. With `~/.local/bin` on `PATH`, these
+commands work from any directory without activating a virtual environment.
 
 ## Integrations
 
@@ -827,17 +876,20 @@ Separate profile gateway processes are the default. Give each endpoint its exist
 
 For an already-enabled Hermes multiplexer, use `http://127.0.0.1:8642/p/<profile>` for named endpoints. Install the plugin in the default home and each receiving profile. The default plugin registers explicit mirrors for its custom binding/speech routes; Hermes supplies the native Runs routes. Named-profile requests use their own API and bridge credentials. Do not enable a second API listener for profiles served by the multiplexer. This installer never enables multiplexing.
 
-Use HTTPS or an SSH tunnel between hosts. The router rejects plaintext non-loopback HTTP endpoints. Keep profile data and speech-provider credentials on the Hermes host. For owner controls from a different host/user, set `HFP_MCP_DAEMON_URL` to the authenticated daemon's `/mcp` URL and `HFP_MCP_BEARER_TOKEN` to its control token in a private HFP environment file on the Hermes host (the default is `~/.config/hfp-mcp.env`; override with `HFP_MCP_ENV_FILE`). Copy the phone routing YAML there and set `HFP_MCP_CONFIG` accordingly. The Gemini key is needed only on the daemon host; STT/TTS providers and `ffmpeg` are needed on the Hermes host.
+Use HTTPS or an SSH tunnel between hosts. The router rejects plaintext non-loopback HTTP endpoints. Keep profile data and speech-provider credentials on the Hermes host. For owner controls from a different host/user, set `HFP_MCP_DAEMON_URL` to the authenticated daemon's `/mcp` URL and `HFP_MCP_BEARER_TOKEN` to its control token in a private HFP environment file on the Hermes host (the default is `~/.config/hfp-mcp/.env`; override with `HFP_MCP_ENV_FILE`). Copy the phone routing YAML there and set `HFP_MCP_CONFIG` accordingly. The Gemini key is needed only on the daemon host; STT/TTS providers and `ffmpeg` are needed on the Hermes host.
 
 ## Reinstalling and removing the plugin
 
-Rerun the plugin installer to install the current checkout. It stages the new files first, backs up the existing plugin and Hermes YAML under `<Hermes home>/hfp-phone-backups/<timestamp>/`, and installs one `hfp-phone` plugin. Obsolete awareness plugins and old discoverable phone-plugin backups are moved into that backup directory. Existing adapter-specific plugin settings are cleared; other plugins, model settings and caller notes are preserved.
+For installations created after the clean-install boundary, rerun the plugin installer to install the current checkout. It stages the new files first, backs up the existing plugin and Hermes YAML under `<Hermes home>/hfp-phone-backups/<timestamp>/`, and installs one `hfp-phone` plugin. Obsolete awareness plugins and old discoverable phone-plugin backups are moved into that backup directory. Existing adapter-specific plugin settings are cleared; other plugins, model settings and caller notes are preserved. A plugin-only reinstall does not replace the required full reset for older installations.
 
 Restart the selected Hermes gateway after installation. No gateway restart is performed by the plugin installer.
 
-To remove phone assistance, stop the HFP daemon between calls, disable `hfp-phone` in the selected Hermes profile, and remove the `phone` section from the HFP YAML. Start the daemon again if you still need low-level MCP calling. Caller notes are retained under `<Hermes home>/hfp-phone/`; delete them separately only if you want to erase that data. The daemon's authenticated MCP tools remain independently usable.
+To stop phone assistance temporarily and release Bluetooth audio, use
+`hfp-mcp disable`; `hfp-mcp enable` restores it. Saved configuration and caller
+notes are retained. Use the guarded `hfp-mcp uninstall` flow to remove the
+integration, or full reset/purge when you also want to erase HFP data.
 
-For the complete update policy, backup locations and full manual uninstall procedure, see [Maintenance](maintenance.md).
+For the complete update policy, backup locations and guarded uninstall procedure, see [Maintenance](maintenance.md).
 
 ## Hardware acceptance
 

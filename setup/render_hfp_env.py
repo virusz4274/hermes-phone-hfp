@@ -88,8 +88,13 @@ def migrate_env_content(
     public_host: str,
     token: str | None = None,
 ) -> tuple[str, bool]:
-    """Apply the one-time v2 security migration without clobbering TLS config."""
-    lines = content.splitlines()
+    """Keep service settings canonical while preserving operator configuration."""
+    original_lines = content.splitlines()
+    lines = [
+        line for line in original_lines
+        if not line.strip().startswith("HFP_PHONE_DEFAULT_ADDRESS=")
+    ]
+    changed = len(lines) != len(original_lines)
     if any(line.strip() == "# hfp-mcp migration-version=2" for line in lines):
         # Token reconciliation is a permanent invariant, not a one-time
         # migration. The daemon token is authoritative when both exist so a
@@ -101,7 +106,6 @@ def migrate_env_content(
         )
         if not canonical_token or len(canonical_token) < 32:
             canonical_token = secrets.token_urlsafe(48)
-        changed = False
         changed = _replace_or_append(
             lines, "HFP_MCP_BEARER_TOKEN", canonical_token
         ) or changed
@@ -111,7 +115,6 @@ def migrate_env_content(
             ) or changed
         rendered = "\n".join(lines) + "\n"
         return rendered, changed
-    changed = False
     existing_token = (
         _parse_assignment(lines, "HFP_MCP_BEARER_TOKEN")
         or _parse_assignment(lines, "HFP_PHONE_MCP_TOKEN")
@@ -251,14 +254,18 @@ def main() -> None:
     parser.add_argument("--public-host", default="")
     parser.add_argument("--migrate-env", default="")
     parser.add_argument("--sync-token-file", default="")
+    parser.add_argument("--preserve-env", action="store_true", help="Read existing environment without migrating or rewriting it")
     args = parser.parse_args()
     public_host = args.public_host.strip() or detect_public_host()
     if args.migrate_env:
         env_path = Path(args.migrate_env)
-        migrate_env_file(env_path, public_host)
+        if not args.preserve_env:
+            migrate_env_file(env_path, public_host)
         if args.sync_token_file:
             sync_token_file(env_path, Path(args.sync_token_file))
     else:
+        if args.preserve_env:
+            parser.error("--preserve-env requires --migrate-env")
         if args.sync_token_file:
             parser.error("--sync-token-file requires --migrate-env")
         print(render_env(public_host), end="")

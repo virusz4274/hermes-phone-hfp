@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hfp-mcp"
-version = "0.1.1rc1"
+dynamic = ["version"]
 description = "Virtual phone call assistant for Hermes Agent over Bluetooth HFP with Gemini Live"
 readme = "README.md"
 license = "MIT"
@@ -39,6 +39,7 @@ daemon = [
 dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23",
+    "hatchling>=1.27",
     "httpx2>=2.0,<3",
     "build>=1.2,<2",
     "twine>=6,<7",
@@ -59,10 +60,20 @@ Documentation = "https://github.com/virusz4274/hermes-phone-hfp/tree/main/docs"
 Issues = "https://github.com/virusz4274/hermes-phone-hfp/issues"
 Changelog = "https://github.com/virusz4274/hermes-phone-hfp/blob/main/CHANGELOG.md"
 
+[tool.hatch.build]
+# One explicit input contract keeps Git checkouts and source snapshots identical.
+ignore-vcs = true
+exclude = ["__pycache__", "*.py[cdo]", "*.egg-info", "dist", "build", ".pytest_cache", "*.so", ".local-backups", ".venv", ".venv-*", ".git", ".hg", ".hatch", ".tox", ".nox", ".ruff_cache", ".mypy_cache", ".pixi", ".DS_Store", ".env", ".env.*", "*.env", "*.db", "*.db-*", "*.sqlite", "*.sqlite-*", "*.sqlite3", "*.sqlite3-*", "*.log", "*.pem", "*.key", "control.token", ".coverage", "htmlcov"]
+
+[tool.hatch.metadata.hooks.custom]
+path = "hatch_hooks.py"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_hooks.py"
+
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4"
-only-include = ["src", "hermes_phone_plugin", "setup", "docs", "tests", "scripts", "README.md", "LICENSE", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "pyproject.toml"]
-exclude = ["**/__pycache__", "**/*.pyc", "**/.env", "**/*.db", "**/*.sqlite3", "**/*.log"]
+only-include = ["src", "hermes_phone_plugin", "setup", "docs", "tests", "scripts", "README.md", "LICENSE", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "pyproject.toml", "hatch_hooks.py"]
 
 [tool.hatch.build.targets.wheel]
 core-metadata-version = "2.4"

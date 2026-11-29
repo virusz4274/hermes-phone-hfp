@@ -40,8 +40,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -61,6 +60,8 @@ from .callbacks import CallbackScheduler
 from .bluez.agent import HFPAgent, register_agent, unregister_agent
 from .bluez.manager import BlueZManager
 from .bluez.profile import HFPProfile, register_hfp_profile, unregister_hfp_profile
+from .lifecycle_guard import managed_action
+from .build_identity import installed_identity, package_version
 from .config import (
     AUDIO_CHANNELS,
     AUDIO_SAMPLE_RATE,
@@ -88,10 +89,11 @@ from .gemini_live import (
     gemini_live_model,
 )
 from .hfp.handshake import HFPHandshaker, HandshakeError
-from .hfp.protocol import CMD_ATA, CMD_ATD, CMD_CHUP
+from .hfp.protocol import ATProtocolError, CMD_ATA, CMD_ATD, CMD_CHUP
 from .hfp.session import (
     ATCommandError,
     ATCommandBroker,
+    ATCommandPreconditionFailed,
     ATCommandTimeout,
     ATEventDispatcher,
     CallInfo,
@@ -211,6 +213,10 @@ class RFCOMMConnectionContext:
     event_queue: asyncio.Queue
     command_queue: asyncio.Queue
     broker: ATCommandBroker
+    # CIND can expose an ongoing call before SLC and its caller lookup finish.
+    initial_call_sync: asyncio.Event = field(
+        default_factory=asyncio.Event, compare=False,
+    )
 
 
 _connection_context: RFCOMMConnectionContext | None = None
@@ -261,6 +267,15 @@ def _loop_lock(
         lock = asyncio.Lock()
         locks[loop] = lock
     return lock
+
+
+def _call_command_matches(token: tuple, allowed_states: set[CallState]) -> bool:
+    """Revalidate call authority after waiting for a control/broker lock."""
+    with _state._lock:
+        return (
+            token == (_state.connection_generation, _state.call_generation, _state.call_id)
+            and _state.call_state in allowed_states
+        )
 
 
 def _is_current_connection(context: RFCOMMConnectionContext) -> bool:
@@ -1431,9 +1446,15 @@ async def _run_handshake_and_session(context: RFCOMMConnectionContext) -> None:
     dispatcher_task.add_done_callback(_forget_dispatcher)
     try:
         await dispatcher.query_current_calls(timeout=3.0)
-    except ATCommandError:
-        # Some phones reject CLCC while idle; CLIP/CIEV remain authoritative.
+    except (ATCommandError, ATProtocolError):
+        # Rejected or malformed initial CLCC results must not block later calls;
+        # CLIP/CIEV remain authoritative.
         log.debug("Initial AT+CLCC query was not available", exc_info=True)
+    if (
+        _is_current_connection(context)
+        and _state.connection_state == ConnectionState.CONNECTED
+    ):
+        context.initial_call_sync.set()
 
 
 # ---------------------------------------------------------------------------
@@ -1448,10 +1469,7 @@ mcp = FastMCP("HFP Phone Controller", lifespan=lifespan)
 # ---------------------------------------------------------------------------
 
 def _package_version() -> str:
-    try:
-        return version("hfp-mcp")
-    except PackageNotFoundError:
-        return "0.1.1rc1"
+    return package_version()
 
 
 @mcp.tool()
@@ -1464,6 +1482,7 @@ def get_capabilities() -> dict:
         "ok": True,
         "server": "hermes-phone-hfp",
         "version": _package_version(),
+        "build": installed_identity(),
         "schema_version": "hfp.v1",
         "features": {
             "phone_controller": _phone_controller is not None,
@@ -1731,6 +1750,7 @@ async def place_call(
     return await _place_call(number, request_id, timeout_seconds, cancel_on_timeout)
 
 
+@managed_action
 async def _place_call(number, request_id, timeout_seconds=30.0, cancel_on_timeout=True, *, outbound=None):
     """Shared call control; only interactive admission supplies owner context."""
     try:
@@ -1755,9 +1775,10 @@ async def _place_call(number, request_id, timeout_seconds=30.0, cancel_on_timeou
                     str(result.get("error", "dial command rejected")),
                     state=_state.versioned_snapshot(),
                 )
+            intent = dict(result.get("_dial_intent") or {})
             waited = await _wait_for_status(
                 lambda state: state["call_state"] == CallState.ACTIVE.value
-                and (outbound is None or _outgoing_call_for_intent(result.get("_dial_intent", {})) is not None),
+                and _outgoing_call_for_intent(intent) is not None,
                 max(0.0, deadline - loop.time()),
             )
             if waited.get("ok"):
@@ -1765,7 +1786,6 @@ async def _place_call(number, request_id, timeout_seconds=30.0, cancel_on_timeou
                     {"call_id": _state.call_id, "number": normalized},
                     state=_state.versioned_snapshot(),
                 )
-            intent = dict(result.get("_dial_intent") or {})
             progressed = _outgoing_call_for_intent(intent)
             cancellation_state = "not_requested"
             if cancel_on_timeout:
@@ -2040,6 +2060,8 @@ async def _connect_phone_unlocked(address: str) -> dict:
 async def _recover_timed_out_connection(address: str) -> None:
     """Cancel only the still-pending attempt and restore retryable state."""
 
+    # Keep retirement synchronous on the event loop so accepting a replacement
+    # cannot interleave between selecting the context and closing its socket.
     with _state._lock:
         if (
             _state.connected_address != address
@@ -2064,16 +2086,13 @@ async def _recover_timed_out_connection(address: str) -> None:
             except Exception:
                 log.debug("Timed-out RFCOMM close failed", exc_info=True)
     _state.set_disconnected(generation)
-    if _manager is not None:
-        try:
-            await asyncio.to_thread(_manager.disconnect_device, address)
-        except Exception:
-            # ConnectProfile may never have reached a profile connection, in
-            # which case BlueZ legitimately rejects DisconnectProfile.
-            log.debug("Timed-out BlueZ connection cleanup was unavailable", exc_info=True)
+    # Closing the exact RFCOMM socket also retires its BlueZ profile connection.
+    # An address-wide DisconnectProfile could instead hit a new connection
+    # accepted while the blocking D-Bus request waits in the executor.
 
 
 @mcp.tool()
+@managed_action
 async def connect_phone(address: str) -> dict:
     """
     Connect to a paired Android phone by Bluetooth address (AA:BB:CC:DD:EE:FF).
@@ -2109,6 +2128,7 @@ async def _wait_for_status(predicate, timeout_seconds: float, interval: float = 
 
 
 @mcp.tool()
+@managed_action
 async def connect_and_wait(address: str, timeout_seconds: float = 15.0) -> dict:
     """
     Connect to a paired phone and wait until the HFP service-level connection is
@@ -2304,6 +2324,7 @@ async def _cancel_late_dial_intent(
     _clear_dial_intent(number, intent)
 
 
+@managed_action
 async def _dial_normalized(
     normalized: str,
     command_timeout_seconds: float,
@@ -2340,7 +2361,14 @@ async def _dial_normalized(
             await get_at_command_broker(_state).execute(
                 CMD_ATD.format(number=normalized),
                 timeout=command_timeout_seconds,
+                guard=lambda: _state.connection_state == ConnectionState.CONNECTED
+                and _call_command_matches((connection_generation, call_generation, None), {CallState.IDLE}),
             )
+        except ATCommandPreconditionFailed as exc:
+            # No ATD was sent. A different outbound call may now exist, but its
+            # generation must never be reconciled or relabelled as this intent.
+            _clear_dial_intent(normalized, intent)
+            return {"ok": False, "error": str(exc)}
         except ATCommandTimeout:
             # ATD is not safely retryable: several phones begin the real call
             # before sending a late terminal OK. Preserve the single dial
@@ -2424,12 +2452,13 @@ async def dial_and_wait(number: str, timeout_seconds: float = 30.0) -> dict:
     if not result.get("ok"):
         return result
 
+    intent = dict(result.get("_dial_intent") or {})
     waited = await _wait_for_status(
-        lambda s: s["call_state"] == CallState.ACTIVE.value,
+        lambda s: s["call_state"] == CallState.ACTIVE.value
+        and _outgoing_call_for_intent(intent) is not None,
         max(0.0, deadline - loop.time()),
     )
     if not waited.get("ok"):
-        intent = dict(result.get("_dial_intent") or {})
         if result.get("confirmation_pending"):
             asyncio.create_task(
                 _expire_pending_dial_intent(
@@ -2445,6 +2474,7 @@ async def dial_and_wait(number: str, timeout_seconds: float = 30.0) -> dict:
 
 
 @mcp.tool()
+@managed_action
 async def answer_call(
     call_id: str | None = None,
     request_id: str | None = None,
@@ -2500,7 +2530,10 @@ async def answer_call(
                     state=_state.versioned_snapshot(),
                 )
             try:
-                await get_at_command_broker(_state).execute(CMD_ATA)
+                await get_at_command_broker(_state).execute(
+                    CMD_ATA,
+                    guard=lambda: _call_command_matches(answer_token, {CallState.INCOMING}),
+                )
             except ATCommandError as exc:
                 return failure(
                     "command_rejected",
@@ -2535,24 +2568,31 @@ async def hangup() -> dict:
     sessions. Call stop_audio_capture(session_id) if a legacy/base64 capture
     session is still open.
     """
+    with _state._lock:
+        target = (_state.connection_generation, _state.call_generation, _state.call_id)
     async with _loop_lock(_call_control_locks):
+        if not _call_command_matches(target, set(CallState)):
+            return {"ok": False, "error": "Call changed before hangup"}
         if _state.call_state == CallState.IDLE:
             return {"ok": False, "error": "No active call"}
         if _state.call_state == CallState.ENDING:
             return {"ok": True, "already_ending": True}
         call_id = _state.call_id
         call_generation = _state.call_generation
-        call_state = _state.call_state
+        hangup_states = set(CallState) - {CallState.IDLE, CallState.ENDING}
         connection_generation = _state.connection_generation
         try:
-            await get_at_command_broker(_state).execute(CMD_CHUP)
+            await get_at_command_broker(_state).execute(
+                CMD_CHUP,
+                guard=lambda: _call_command_matches(target, hangup_states),
+            )
         except ATCommandError as exc:
             return {"ok": False, "error": str(exc)}
         transitioned = _state.transition_call_state(
             CallState.ENDING,
             expected_call_id=call_id,
             expected_generation=call_generation,
-            allowed_states={call_state},
+            allowed_states=hangup_states,
             expected_connection_generation=connection_generation,
         )
         return {"ok": True, "already_ended": not transitioned}
@@ -3513,14 +3553,31 @@ def _create_phone_controller(routing):
 
     async def connect():
         if _runtime_config and _runtime_config.device_address:
-            await ensure_phone_connected(_runtime_config.device_address, f"phone-connect-{uuid.uuid4().hex}")
+            return await ensure_phone_connected(
+                _runtime_config.device_address, f"phone-connect-{uuid.uuid4().hex}",
+            )
+
+    def call_ready(snapshot):
+        context = _connection_context
+        connection = snapshot.get("connection", {})
+        return bool(
+            context is not None
+            and _is_current_connection(context)
+            and _state.connection_state == ConnectionState.CONNECTED
+            and connection.get("state") == ConnectionState.CONNECTED.value
+            and connection.get("generation") == context.generation
+            and connection.get("device_address") == context.address
+            and context.initial_call_sync.is_set()
+        )
 
     def voice(mode, controller):
         global _gemini_live_manager, _gemini_allowed_tools
         if mode == "classic":
             return ClassicVoice(controller, acquire=acquire_classic,
                 release=release_audio_stream, clear=clear_audio_playback)
-        _gemini_allowed_tools = frozenset({"ask_hermes", "end_call", "phone_status"})
+        _gemini_allowed_tools = frozenset({"end_call", "phone_status"})
+        if controller.delegation_available:
+            _gemini_allowed_tools |= {"ask_hermes"}
         policy = controller.config.policies[controller.route.policy]
         if policy.admin:
             _gemini_allowed_tools |= {"owner_call_lookup"}
@@ -3529,7 +3586,9 @@ def _create_phone_controller(routing):
         elif policy.allows("hfp_caller_read"):
             _gemini_allowed_tools |= {"phone_notes"}
         if controller.conversation:
-            _gemini_allowed_tools |= {"phone_recall", "phone_session", "hermes_task"}
+            _gemini_allowed_tools |= {"phone_recall", "phone_session"}
+            if controller.native_tasks_available:
+                _gemini_allowed_tools |= {"hermes_task"}
         routed_call_id = controller.call_id
         async def routed_hangup():
             result = await end(routed_call_id)
@@ -3570,11 +3629,13 @@ def _create_phone_controller(routing):
 
     return PhoneController(routing, snapshot=_state.versioned_snapshot,
                            answer=answer, end=end, make_voice=voice, connect=connect,
+                           call_ready=call_ready,
                            transcript_sink=_persist_transcript, timing_sink=timing, ledger=_request_ledger,
                            full_transcripts=bool(_runtime_config and _runtime_config.full_transcripts))
 
 
 @mcp.tool()
+@managed_action
 async def start_phone_call(number: str, request_id: str, purpose: str = "", *, workflow_brief: bool = False) -> dict:
     """Start an explicitly requested interactive call with an optional owner brief.
 

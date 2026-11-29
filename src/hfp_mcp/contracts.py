@@ -302,8 +302,6 @@ class RequestLedger:
             return None
         memory = None
         with self._lock:
-            if self._db.execute("SELECT 1 FROM sqlite_master WHERE name='phone_workflow_execution'").fetchone():
-                self._db.execute("DELETE FROM phone_workflow_execution WHERE json_extract(data,'$.started_at')<?", (cutoff,))
             if self._db.execute("SELECT 1 FROM sqlite_master WHERE name='call_memory_runs'").fetchone():
                 saved = self._db.execute("SELECT data FROM call_memory_runs WHERE call_id=?", (call_id,)).fetchone()
                 memory = json.loads(saved[0]).get("result") if saved else None

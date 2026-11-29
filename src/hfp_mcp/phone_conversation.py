@@ -40,8 +40,9 @@ class PhoneConversation:
             bool(c.binding.get("persistent", c._number and c.config.policies[c.route.policy].remember)))
         await self.ensure_native()
         self.writer = asyncio.create_task(self._write(), name="phone-dialogue-writer")
-        await self.sync_tasks()
-        self.observer = asyncio.create_task(self.observe(), name="phone-task-results")
+        if c.native_tasks_available:
+            await self.sync_tasks()
+            self.observer = asyncio.create_task(self.observe(), name="phone-task-results")
 
     async def ensure_native(self):
         c = self.controller
@@ -99,11 +100,18 @@ class PhoneConversation:
             +
             "It is bounded recent history; use phone_recall for older details. Never claim "
             "generated audio was certainly heard.\n" + json.dumps(recent, ensure_ascii=False) +
-            "\nNative task snapshot (use hermes_task status before reporting current progress): " + json.dumps(self.tasks, ensure_ascii=False) +
+            ("\nNative task snapshot (use hermes_task status before reporting current progress): " + json.dumps(self.tasks, ensure_ascii=False)
+             if self.controller.native_tasks_available else
+             "\nForeground Hermes requests are available one at a time while this call remains active. "
+             "Wait for ask_hermes results; background continuation and parallel native tasks are unavailable."
+             if self.controller.foreground_requests_available else
+             "\nHermes task delegation is unavailable for this call. Do not start or claim completion of external work.") +
             "\nSession reset receipt: " + json.dumps(self.reset_receipt, ensure_ascii=False))
 
     def busy(self):
-        return (self.task is not None and not self.task.done()) or any(t["status"] not in TERMINAL for t in self.tasks)
+        return (self.controller._foreground_request is not None
+                or (self.task is not None and not self.task.done())
+                or any(t["status"] not in TERMINAL for t in self.tasks))
 
     def voice_ready(self, generation):
         if generation == self.generation:
@@ -119,6 +127,8 @@ class PhoneConversation:
         return {"status": "ok", "message": "Retrieved this caller's phone dialogue.", **result}
 
     async def sync_tasks(self):
+        if not self.controller.native_tasks_available:
+            return {**self.controller.tasks_unavailable(), "tasks": self.tasks}
         conversation_id, generation = self.conversation["id"], self.generation
         result = await self.controller.api.phone_tasks(self.controller.binding["session_id"],
             conversation_id, action="status")
@@ -151,6 +161,8 @@ class PhoneConversation:
             await asyncio.sleep(1)
 
     async def submit(self, text, request):
+        if not self.controller.native_tasks_available:
+            return self.controller.tasks_unavailable()
         async with self.control_lock:
             if self.closed or self.transitioning or self.refreshing:
                 return {"status": "error", "message": "Phone conversation is changing or ended."}
@@ -171,7 +183,8 @@ class PhoneConversation:
                 self.controller.binding["session_id"], self.conversation["id"], submit=True,
                 text=envelope, request_id=request.request_id,
                 relationship=args.get("relationship", "new"), task_id=args.get("task_id"),
-                continue_after_call=args.get("continue_after_call", False), label=args.get("label", "Phone task")))
+                continue_after_call=args.get("continue_after_call", False),
+                **({"label": args["label"]} if "label" in args else {})))
             self.notifications.add(launch)
             self.admissions.add(launch)
             launch.add_done_callback(self.admissions.discard)
@@ -206,9 +219,12 @@ class PhoneConversation:
             await asyncio.sleep(0.2)
 
     async def cancel(self):
+        await self.controller.cancel_request()
         if self.task and not self.task.done():
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
+        if not self.controller.native_tasks_available:
+            return self.controller.tasks_unavailable()
         await self.sync_tasks()
         for task in self.tasks:
             if task["status"] not in TERMINAL:
@@ -244,12 +260,14 @@ class PhoneConversation:
         return {**row, "status": mapped, "task_status": status}
 
     async def task_control(self, args):
+        if not self.controller.native_tasks_available:
+            return self.controller.tasks_unavailable()
         if args.get('action') == 'wait':
             self.wait_for_confirmation = True
             await self.sync_tasks()
             return {'status': 'ok', 'message': 'The call will stay open while task confirmation is pending. You may still explicitly request immediate hangup.'}
         result = await self.controller.api.phone_tasks(self.controller.binding["session_id"],
-            self.conversation["id"], **{k: v for k,v in args.items() if k in {"action", "task_id", "text"}})
+            self.conversation["id"], **{k: v for k,v in args.items() if k in {"action", "task_id", "text", "label"}})
         if args.get("action", "status") == "status":
             if not args.get("task_id"): self.tasks = result["tasks"]
             return {**result, "message": "Authoritative native task lookup; unavailable means unknown, not pending or completed."}
@@ -348,6 +366,7 @@ class PhoneConversation:
 
     async def close(self):
         self.closed = True
+        await self.controller.cancel_request()
         # The gateway observes parent-call revocation and stops only call-bound
         # work. Continued tasks keep their separately bounded authorization.
         for task in [self.observer, self.task, *self.notifications]:

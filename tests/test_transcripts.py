@@ -112,6 +112,33 @@ def test_storage_failure_visible_without_stopping_voice(tmp_path):
     assert live.get_call_transcript()["events"][0]["text"] == "Still available in memory"
 
 
+def test_summary_read_keeps_workflow_state_and_returns_memory_receipt(tmp_path):
+    ledger = RequestLedger(tmp_path / "calls.db", retention_days=1)
+    saved = {"call_id": "call-a", "status": "saved", "capture_complete": True, "saved_updates": 1}
+    workflows = [("expired", json.dumps({"started_at": time.time() - 172800})),
+                 ("recent", json.dumps({"started_at": time.time()}))]
+    try:
+        with ledger._db:
+            ledger._db.execute("CREATE TABLE phone_workflow_execution (id TEXT PRIMARY KEY, data TEXT)")
+            ledger._db.executemany("INSERT INTO phone_workflow_execution VALUES (?,?)", workflows)
+            ledger._db.execute("CREATE TABLE call_memory_runs (call_id TEXT PRIMARY KEY, data TEXT)")
+            ledger._db.execute("INSERT INTO call_memory_runs VALUES (?,?)",
+                               ("call-a", json.dumps({"result": saved, "updated_at": time.time()})))
+        ledger.save_call_summary("call-a", "Caller requested a delivery update.")
+        changes = ledger._db.total_changes
+        summary = ledger.get_call_summary("call-a")
+        assert summary["summary"] == "Caller requested a delivery update."
+        assert summary["memory_save"] == saved
+        assert ledger.get_call_summary("missing") is None
+        assert ledger._db.total_changes == changes and not ledger._db.in_transaction
+        assert ledger._db.execute("SELECT id,data FROM phone_workflow_execution ORDER BY id").fetchall() == workflows
+        ledger.prune()
+        assert ledger._db.execute("SELECT id FROM phone_workflow_execution").fetchall() == [("recent",)]
+        assert ledger.get_call_summary("call-a")["memory_save"] == saved
+    finally:
+        ledger.close()
+
+
 @pytest.mark.asyncio
 async def test_transcript_http_requires_auth_and_explicit_privacy_opt_in(monkeypatch, tmp_path):
     ledger = RequestLedger(tmp_path / "calls.db")

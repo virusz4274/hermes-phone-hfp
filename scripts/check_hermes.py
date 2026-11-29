@@ -14,78 +14,60 @@ import sys
 import tempfile
 
 
-async def exercise_canonical_identity(bridge, adapter, manager, home, root):
-    """Real admission and TurnRunner approval context, with no model or transport."""
-    from contextvars import copy_context
-    from types import SimpleNamespace
-    from gateway.config import GatewayConfig
-    from gateway.run_turn_runner import TurnRunner
-    from gateway.session import SessionStore
-    from gateway.session_api_turn import admit_api_turn, current_api_run_id
-    from gateway.session_authority import SessionAuthority
-    from gateway.session_ingress import execute_admission
-    from gateway.session_results import execution_result
-    from gateway.turn_context import TurnContext
-    from hermes_state import SessionDB
-    from hermes_state_runtime import begin_runtime_epoch, claim_session_input, settle_session_input
-    from hfp_mcp.hermes_compat import current_run_id
-    from tools.approval_context import get_current_session_key
+async def exercise_cron_profile_isolation(home):
+    """Real job and execution stores stay scoped across threads and nesting."""
+    from threading import Barrier
+    from datetime import datetime, timezone
+    import time
+    from cron.jobs import create_job, get_job, list_jobs
+    from cron.executions import (
+        create_execution, get_execution, mark_execution_running, finish_execution,
+    )
+    from hermes_constants import get_hermes_home
+    from hfp_mcp.phone_workflows import NativePhoneJobs
 
-    db = SessionDB(home / 'state.db')
-    sessions = SessionStore(config=GatewayConfig(), sessions_dir=home / 'sessions')
-    sessions._db = db
-    runner = SimpleNamespace(_draining=False, session_store=sessions,
-        _consume_pending_native_image_paths=lambda _: [])
-    authority = SessionAuthority(runner, profile_id='default', instance_id='compat', db=db,
-        epoch=begin_runtime_epoch(db, instance_id='compat'))
-    runner.session_authority = authority
-    runner._adapter_for_source = lambda _: adapter
-    original_runner, original_db = adapter.gateway_runner, adapter._session_db
-    adapter.gateway_runner, adapter._session_db = runner, db
-    retained = []
+    profiles = [home / "profiles" / name for name in ("compat-a", "compat-b")]
+    for profile in profiles:
+        profile.mkdir(parents=True)
+        (profile / "config.yaml").write_text("model: {default: test/model}\n")
+    stores = [NativePhoneJobs(profile) for profile in profiles]
+    barrier = Barrier(2, timeout=15)
+    records = {}
 
-    def run(message, **kwargs):
-        assert get_current_session_key() != current_api_run_id()
-        assert current_run_id() == current_api_run_id()
-        assert bridge.authorize(root, 'terminal')['run_id'] == current_api_run_id()
-        results = manager.invoke_hook('pre_tool_call', session_id=root, tool_name='terminal', args={})
-        assert not any(r and r.get('action') == 'block' for r in results), results
-        assert 'Live phone task:' in bridge.before_llm(session_id=root)['context']
-        retained.append(copy_context())
-        return {'final_response': 'Verified authorization without executing a system command.'}
+    def worker(index):
+        original_home = get_hermes_home()
+        with stores[index].scope():
+            assert get_hermes_home() == profiles[index]
+            job = create_job(
+                prompt="Synthetic isolation check; never run.",
+                schedule=datetime.fromtimestamp(time.time()+3600, timezone.utc).isoformat(),
+                name="Isolated profile " + str(index), deliver="local", paused=True,
+            )
+            execution = create_execution(job["id"], source="compatibility-probe")
+            assert mark_execution_running(execution["id"])
+            records[index] = (job["id"], execution["id"])
+            barrier.wait()
+            other_job, other_execution = records[1-index]
+            assert get_job(other_job) is None
+            assert get_execution(other_execution) is None
+            assert {j["id"] for j in list_jobs(include_disabled=True)} == {job["id"]}
+            with stores[1-index].scope():
+                assert get_hermes_home() == profiles[1-index]
+                assert get_job(other_job)["id"] == other_job
+                assert get_execution(other_execution)["job_id"] == other_job
+                assert get_job(job["id"]) is None
+                assert get_execution(execution["id"]) is None
+            assert get_hermes_home() == profiles[index]
+            assert get_job(job["id"])["id"] == job["id"]
+            assert get_execution(execution["id"])["job_id"] == job["id"]
+            assert finish_execution(execution["id"], success=True)["status"] == "completed"
+        assert get_hermes_home() == original_home
 
-    async def handle(event):
-        turn = object.__new__(TurnRunner)
-        turn._ctx = TurnContext(message=event.text, session_id=root,
-            session_key=authority.sessions[root].route, source=event.source)
-        turn._runner = runner
-        turn._approval_notify_sync = lambda *args, **kwargs: None
-        result = await asyncio.to_thread(turn._run_conversation_with_approval,
-            SimpleNamespace(run_conversation=run), [], [], None, None)
-        execution_result.get()['result'] = result
-        return result['final_response']
-
-    runner._handle_message = handle
-    try:
-        for run_id in ('run_compat_first', 'run_compat_second'):
-            bridge.store.bind_run(run_id, 'hfp-test', root)
-            _, ref, row = admit_api_turn(adapter, session_id=root, active_run_id=run_id,
-                user_message='Synthetic RAM authorization check', conversation_history=[])
-            row = claim_session_input(db, epoch=authority.epoch, session_id=root)
-            await execute_admission(authority, ref, row)
-            settle_session_input(db, epoch=authority.epoch, admission_id=row['admission_id'],
-                generation=row['generation'], outcome='completed')
-            assert current_api_run_id() is None
-        assert retained[0].run(current_run_id) == 'run_compat_first'
-        assert retained[1].run(current_run_id) == 'run_compat_second'
-        bridge.store.revoke('hfp-test')
-        assert retained[0].run(bridge.before_tool, session_id=root, tool_name='terminal')['action'] == 'block'
-    finally:
-        adapter.gateway_runner, adapter._session_db = original_runner, original_db
-        db.close()
+    await asyncio.gather(*(asyncio.to_thread(worker, i) for i in range(2)))
+    assert get_hermes_home() == home
 
 
-async def exercise():
+async def exercise(*, require_run_identity=False):
     # All provider/network attempts must fail; this test uses only in-process HTTP.
     def no_network(*args, **kwargs):
         raise AssertionError(
@@ -107,7 +89,9 @@ async def exercise():
     from gateway.config import PlatformConfig
     from gateway.platforms.api_server import APIServerAdapter
     from hfp_mcp import hermes_bridge, hermes_sessions
-    from hfp_mcp.hermes_compat import native_readiness, memory_readiness, REQUIRED_RUN_FEATURES
+    from hfp_mcp.hermes_compat import (
+        native_readiness, memory_readiness, run_identity_readiness, REQUIRED_RUN_FEATURES,
+    )
 
     home = Path(os.environ["HERMES_HOME"])
     config = {
@@ -146,7 +130,7 @@ async def exercise():
         HFP_MCP_CONFIG=str(routing), TEST_API="a" * 40, TEST_BRIDGE="b" * 40
     )
     manager = PluginManager(scope_key=str(home))
-    manifest = PluginManifest(name="hfp-phone", version="0.1.1rc1", source="user")
+    manifest = PluginManifest(name="hfp-phone", version="0.0.0", source="user")
     manager._plugins["hfp-phone"] = LoadedPlugin(manifest=manifest, enabled=True)
     context = PluginContext(manifest, manager)
     # Current Hermes obtains delivery platforms from plugin registrations. A
@@ -190,8 +174,29 @@ async def exercise():
             "GET", "/v1/hfp/capabilities", headers={"X-HFP-Bridge-Token": "b" * 40}
         )
     )
-    assert json.loads(response.text)["conversation_sessions"]
-    assert json.loads(response.text)["reminder_delivery_modes"] == ['gateway', 'call', 'both']
+    bridge_capabilities = json.loads(response.text)
+    assert bridge_capabilities["conversation_sessions"]
+    identity = run_identity_readiness()
+    if require_run_identity and not identity["available"]:
+        raise AssertionError("Exact admitted-run identity was required but is unavailable")
+    assert bridge_capabilities["readiness"]["run_identity"] == identity
+    assert bridge_capabilities["parallel_phone_tasks"] is identity["available"]
+    assert bridge_capabilities["in_call_delegation"] is identity["available"]
+    assert bridge_capabilities["automatic_followup_decisions"] is identity["available"]
+    assert bridge_capabilities["reminder_delivery_modes"] == ['gateway', 'call', 'both']
+    if not identity["available"]:
+        submit = next(
+            r.handler for r in app.router.routes()
+            if r.method == "POST" and r.resource.canonical == "/v1/hfp/tasks/submit"
+        )
+        try:
+            await submit(make_mocked_request(
+                "POST", "/v1/hfp/tasks/submit", headers={"X-HFP-Bridge-Token": "b" * 40},
+            ))
+        except web.HTTPServiceUnavailable:
+            pass
+        else:
+            raise AssertionError("Phone task submission accepted missing admitted-run identity")
     try:
         await handler(make_mocked_request("GET", "/v1/hfp/capabilities"))
     except web.HTTPUnauthorized:
@@ -201,7 +206,6 @@ async def exercise():
 
     # Use real native cron storage and firing fences in this disposable profile.
     from hfp_mcp import reminders
-    from cron.jobs import get_job
     import time
     from datetime import datetime, timezone
     from hfp_mcp.hermes_compat import gateway_destination
@@ -233,38 +237,20 @@ async def exercise():
         assert admitted and attempt['fire_owner']
         grant = bridge.workflows.daemon_authority(request_row['id'], attempt['id'], execution['id'])
         assert grant['authorized'] and grant['profile'] == 'default'
-        # Exercise the actual native catalog, deferred-call unwrapping, hooks,
-        # plugin registry and exact decision-run grant without a model or dial.
-        from tools.approval_context import set_current_session_key, reset_current_session_key
-        from model_tools import handle_function_call
-        request_row, attempt = bridge.workflows.store.update_attempt(request_row['id'], attempt['id'],
-            status='deciding', decision_deadline=time.time()+120, decision_run_id='compat-decision-run',
-            outcome={'connection_state': 'connected', 'uncertain': False, 'still_active': False,
-                'evidence': [{'id': 'input:1', 'kind': 'transcript', 'direction': 'input'}]})
-        target = 'hfp_phone_apply_followup_decision'
-        args = {'callback_id': request_row['id'], 'attempt_id': attempt['id'],
-            'request_id': 'compat-decision', 'expected_revision': request_row['revision'],
-            'action': 'close', 'disposition': 'completed', 'reason': 'Synthetic conversation evidence.',
-            'evidence_ids': ['input:1']}
-        identity = set_current_session_key('compat-decision-run')
-        try:
-            for name, payload in [('tool_search', {'queries': [target]}), ('tool_describe', {'names': [target]})]:
-                block, _ = native_plugins._dispatch_pre_tool_call_hooks(name, payload, session_id=attempt['decision_session'])
-                assert block is None, block
-                catalog = handle_function_call(name, payload, session_id=attempt['decision_session'], enabled_toolsets=['hfp_phone'])
-                assert target in catalog, catalog
-            for name, payload in [('terminal', {'command': 'true'}), ('tool_search', {'queries': ['terminal']}),
-                                  ('tool_call', {'calls': [{'name': 'terminal', 'arguments': {}}]})]:
-                block, _ = native_plugins._dispatch_pre_tool_call_hooks(name, payload, session_id=attempt['decision_session'])
-                assert block, (name, payload)
-            payload = {'calls': [{'name': target, 'arguments': args}]}
-            block, _ = native_plugins._dispatch_pre_tool_call_hooks('tool_call', payload, session_id=attempt['decision_session'])
-            assert block is None, block
-            result = json.loads(handle_function_call('tool_call', payload,
-                session_id=attempt['decision_session'], enabled_toolsets=['hfp_phone']))
-            assert result.get('ok'), result
-        finally:
-            reset_current_session_key(identity)
+        # Exact admitted-run identity is an explicit backlog item. Verify the
+        # restricted decision hook refuses an unauthenticated execution instead
+        # of simulating authority through the obsolete approval-context key.
+        request_row, attempt = bridge.workflows.store.update_attempt(
+            request_row['id'], attempt['id'], status='deciding',
+            decision_deadline=time.time()+120, decision_run_id='compat-decision-run',
+        )
+        decision = bridge.before_tool(
+            session_id=attempt['decision_session'],
+            tool_name='hfp_phone_apply_followup_decision', args={},
+        )
+        assert decision and decision['action'] == 'block', decision
+        decision = bridge.before_llm(session_id=attempt['decision_session'])
+        assert decision and decision['action'] == 'block', decision
         assert bridge.workflows.cancel(created['callback']['id'])['ok']
         try:
             bridge.workflows.daemon_authority(request_row['id'], attempt['id'], execution['id'])
@@ -340,21 +326,22 @@ async def exercise():
     assert hermes_sessions.create(store, root, "default") == root
     assert hermes_sessions.create(store, root, "default") == root
     store.bind_run("run-test", "hfp-test", root)
-    from tools.approval_context import set_current_session_key
-
-    # Context propagation is the actual Hermes run identity API.
-    set_current_session_key("run-test")
-    assert bridge.before_tool(session_id=root, tool_name="terminal") is None
-    await exercise_canonical_identity(bridge, adapter, manager, home, root)
+    # Native storage can be verified independently of admitted-run identity.
+    # Missing identity must never grant a managed conversation tool authority.
+    decision = bridge.before_tool(session_id=root, tool_name="terminal")
+    assert decision and decision["action"] == "block", decision
+    decision = bridge.before_llm(session_id=root)
+    assert decision and decision["action"] == "block", decision
     store.revoke("hfp-test")
-    assert (
-        bridge.before_tool(session_id=root, tool_name="terminal")["action"] == "block"
-    )
-    set_current_session_key(None)
+    assert bridge.before_tool(session_id=root, tool_name="terminal")["action"] == "block"
+    if not identity["available"]:
+        print("SKIP: exact admitted-run accessor for parallel/background tasks and follow-up decisions; isolated foreground requests are verified separately below")
 
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.lineage import CompressionChild
     with hermes_sessions.native_db(store) as db:
-        db.append_message(root, "user", "Synthetic phone dialogue")
-        db.append_message(root, "assistant", "Synthetic answer")
+        db.messages.append(root, NewMessage("user", "Synthetic phone dialogue"))
+        db.messages.append(root, NewMessage("assistant", "Synthetic answer"))
     # Exercise the native no-op compaction path without a provider request.
     result = hermes_sessions.compact(store, root, adapter, "default")
     assert result["status"] == "ok" and "too little" in result["message"]
@@ -362,15 +349,11 @@ async def exercise():
     with hermes_sessions.native_db(store) as db:
         # Native atomic publication validates the continuation lineage. The summary
         # is synthetic; model summarization quality is a live acceptance check.
-        db.publish_compression_child(
-            parent_session_id=root,
-            child_session_id=child,
-            source="api_server",
-            messages=[
-                {"role": "user", "content": "Synthetic retained context"},
-                {"role": "assistant", "content": "Ready"},
-            ],
-            profile_name="default",
+        db.lineage.publish_compression_child(
+            root,
+            CompressionChild(child, "api_server", profile_name="default"),
+            [NewMessage("user", "Synthetic retained context"),
+             NewMessage("assistant", "Ready")],
             require_compression_lease=False,
         )
         assert hermes_sessions.lineage(db, root) == [child, root]
@@ -378,7 +361,10 @@ async def exercise():
     assert hermes_sessions.managed_root(store, child) == root
     hermes_sessions.remove(store, root)
     with hermes_sessions.native_db(store, read_only=True) as db:
-        assert db.get_session(root) is None and db.get_session(child) is None
+        assert db.sessions.get(root) is None and db.sessions.get(child) is None
+    if identity["available"]:
+        await runpy.run_path(str(Path(__file__).with_name("check_run_identity.py")))["exercise"](
+            home, bridge, adapter, app)
     if hasattr(bridge, "tasks"):
         bridge.tasks.capacity.db.close()
     # Real native reminder-store/firing-lock integration, with no scheduler or delivery.
@@ -400,9 +386,14 @@ async def exercise():
     assert move_reminder(job_id, changed_due)['matches']
     assert json.loads(cronjob(action='pause', job_id=job_id))['success']
     assert not move_reminder(job_id, changed_due + 600)['verified']
+    await exercise_cron_profile_isolation(home)
+    await runpy.run_path(str(Path(__file__).with_name("check_foreground.py")))["exercise"](
+        home, bridge, adapter, app)
     store.close()
     print(
-        "PASS: native plugin/auth/session APIs, canonical Runs identity through TurnRunner and plugin hooks, sequential/late-worker identity and revocation, non-Telegram default resolution, linked reminder/callback creation/move/cancel, notification claims, separate outcome reporting and reminder read-back; no calls or messages sent"
+        "PASS: native plugin/auth/persistence/session APIs, unauthorized identity refusal before tools/LLM, isolated foreground requests, non-Telegram default resolution, linked reminder/callback creation/move/cancel, notification claims, separate outcome reporting, reminder read-back and concurrent/nested profile job/execution isolation; no calls or messages sent. "
+        + ("Exact admitted-run identity verified on canonical execution."
+           if identity["available"] else "Exact identity for parallel/background tasks remains deferred.")
     )
 
 
@@ -410,6 +401,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-root", type=Path)
     parser.add_argument("--hermes", help="Use the installed managed Hermes launcher")
+    parser.add_argument("--require-run-identity", action="store_true",
+                        help="Require real canonical exact-run verification instead of an unavailable-identity skip")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--child-home", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -434,9 +427,9 @@ def main():
         from hermes_constants import set_hermes_home_override
         set_hermes_home_override(home)
         os.chdir(home)
-        asyncio.run(exercise())
+        asyncio.run(exercise(require_run_identity=args.require_run_identity))
         return
-    if not args.hermes and (not args.hermes_root or not (args.hermes_root / "hermes_state.py").is_file()):
+    if not args.hermes and (not args.hermes_root or not (args.hermes_root / "persistence_assembly.py").is_file()):
         parser.error("provide --hermes launcher or --hermes-root source checkout")
     with tempfile.TemporaryDirectory(prefix="hfp-hermes-compat-") as directory:
         env = {
@@ -448,6 +441,8 @@ def main():
         if os.environ.get("HERMES_HOME"):
             env["HERMES_HOME"] = os.environ["HERMES_HOME"]
         arguments = ["--child", "--child-home", directory]
+        if args.require_run_identity:
+            arguments.append("--require-run-identity")
         if args.hermes_root:
             arguments += ["--hermes-root", str(args.hermes_root.resolve())]
         if args.hermes:

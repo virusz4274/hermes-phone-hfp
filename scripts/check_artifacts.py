@@ -56,6 +56,11 @@ def check(path):
             "hfp_mcp/workflow_execution.py",
             "hfp_mcp/hermes_sessions.py",
             "hfp_mcp/phone_tasks.py",
+            "hfp_mcp/cli_parser.py",
+            "hfp_mcp/management_gate.py",
+            "hfp_mcp/lifecycle_guard.py",
+            "hfp_mcp/build_identity.py",
+            "hfp_mcp/_build_identity.json",
             "hfp_mcp/http_routes.py",
             "hfp_mcp/audio/gemini_playback.py",
             "hfp_mcp/audio/opening.py",
@@ -78,17 +83,30 @@ def check(path):
             "SECURITY.md",
             "CHANGELOG.md",
             "pyproject.toml",
+            "hatch_hooks.py",
+            "src/hfp_mcp/build_identity.py",
+            "src/hfp_mcp/_build_identity.json",
             "hermes_phone_plugin/plugin.yaml",
             "hermes_phone_plugin/__init__.py",
             "setup/install.sh",
             "setup/install_hermes.py",
             "setup/runtime.py",
             "setup/update.py",
+            "setup/reset.py",
+            "setup/cli.py",
+            "setup/management.py",
+            "setup/lifecycle.py",
+            "setup/host_lifecycle.py",
+            "setup/native_lifecycle.py",
+            "setup/git_update.py",
+            "setup/status.py",
             "setup/__init__.py",
             "setup/host_config.py",
             "setup/phone.example.yaml",
             "docs/install.md",
             "scripts/check_hermes.py",
+            "scripts/check_reset.py",
+            "scripts/check_lifecycle.py",
             "src/hfp_mcp/phone_tasks.py",
             "src/hfp_mcp/hermes_sessions.py",
             "src/hfp_mcp/audio/opening.py",
@@ -115,7 +133,7 @@ def main():
         files += [
             p
             for p in args.source.iterdir()
-            if p.is_file() and p.suffix in {".md", ".toml"}
+            if p.is_file() and p.suffix in {".md", ".toml", ".py"}
         ]
         errors += inspect_files(
             (str(p.relative_to(args.source)), p.read_bytes()) for p in files

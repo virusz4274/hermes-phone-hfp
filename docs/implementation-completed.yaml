@@ -1,0 +1,1689 @@
+# Completion evidence only; this file is not an active work queue.
+schema_version: 1
+spec: docs/implementation-spec.md
+source_backlog: docs/implementation-backlog.yaml
+archived_on: '2026-11-27'
+source_revision: 9583c13ce906da24a7911025435d7da194f1ec58
+scope_note: Completed items and passed checks retain their original scope, revisions and evidence. Historical
+  deployments do not establish that the latest code is installed. Partial-item checks do not mark their
+  whole item complete. Unfinished work remains in implementation-backlog.yaml.
+baseline:
+  review_date: '2026-10-04'
+  branch: development
+  commit: 0c0680d5ea7e1b953bcd33b9a8c3f4e4bc6e4b6b
+  historical_test_command: .venv/bin/python -m pytest -q -o faulthandler_timeout=60
+  historical_test_result: 554 passed, 1 Starlette test-client deprecation warning; observed during the
+    preceding review, not rerun for this documentation change.
+  unfinished_todo_count: 34
+items:
+- id: COMPAT-01
+  title: Current Hermes persistence and capability migration
+  kind: implementation
+  priority: 1
+  depends_on: []
+  status: done
+  spec_ref: docs/compatibility.md
+  source_refs:
+  - path: TODO.md
+    item: Deferred exact run identity
+  entry_points:
+  - src/hfp_mcp/hermes_sessions.py
+  - src/hfp_mcp/hermes_compat.py
+  - src/hfp_mcp/hermes_bridge.py
+  - src/hfp_mcp/phone_controller.py
+  - src/hfp_mcp/phone_conversation.py
+  - src/hfp_mcp/phone_workflows.py
+  - scripts/check_hermes.py
+  requirements:
+  - Replace deprecated Hermes session/runtime interfaces with profile-scoped typed persistence and shared
+    manual compression.
+  - Preserve caller isolation, descendant recognition, atomic guarded deletion and registered workflow
+    ownership.
+  - Keep Gemini dialogue, recall, notes and native scheduling available independently of exact run identity.
+  - Refuse identity-dependent agent execution before admission, omit unsupported voice tools, and request
+    owner review for agent follow-ups.
+  - Use the public cron store context and verify concurrent profile isolation.
+  acceptance:
+  - id: COMPAT-01-A1
+    scenario: Run the full source suite and isolated managed Hermes check against c925e8bbc4.
+    expected: Modern storage and scheduling checks pass; missing identity refuses execution and its canonical
+      verification is explicitly skipped.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 892 passed with one existing Starlette deprecation warning on 2026-11-27.
+      tested_revision: Working tree based on 78515c847677dfafa3a83255435aa36bc82c9307; source changes
+        not deployed.
+      references:
+      - tests/test_hermes_sessions.py
+      - tests/test_deferred_run_identity.py
+      - tests/test_hermes_capabilities.py
+    - command_or_procedure: .venv/bin/python -B scripts/check_hermes.py --hermes hermes
+      result: Native plugin, typed persistence, scheduling, concurrent profile isolation and identity
+        refusal passed against c925e8bbc4; canonical run identity explicitly skipped. No calls, messages
+        or provider requests.
+      tested_revision: Working tree based on 78515c847677dfafa3a83255435aa36bc82c9307; Hermes c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0.
+      references:
+      - scripts/check_hermes.py
+      - docs/compatibility.md
+  - id: COMPAT-01-A2
+    scenario: Build wheel and source artifacts and install each in a separate portable environment.
+    expected: Complete release files, clean dependency checks and portable imports without Hermes or daemon-only
+      native packages.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Isolated python -m build, scripts/check_artifacts.py --source plus both artifacts,
+        and scripts/smoke_packages.py against fresh wheel and sdist environments with pip cache disabled.
+      result: Wheel and source build, source/artifact scans and 2 of 2 clean portable installs passed
+        on 2026-11-27. All 57 packaged source files match the tested source. Only this final backlog evidence
+        was updated after the artifact freeze.
+      tested_revision: Working tree based on 78515c847677dfafa3a83255435aa36bc82c9307; source changes
+        not deployed.
+      references:
+      - scripts/check_artifacts.py
+      - scripts/smoke_packages.py
+      - docs/validation.md
+  implementation_refs:
+  - docs/compatibility.md
+  - tests/test_deferred_run_identity.py
+  - tests/test_hermes_capabilities.py
+  blocker: null
+- id: QOL-01
+  title: Strict owned configuration errors
+  kind: implementation
+  priority: 1
+  depends_on: []
+  status: done
+  spec_ref: docs/implementation-spec.md#qol-01
+  source_refs: []
+  entry_points:
+  - src/hfp_mcp/routing.py
+  - src/hfp_mcp/settings.py
+  - src/hfp_mcp/phone_cli.py
+  - tests/test_phone_routing.py
+  requirements:
+  - Reject unknown owned configuration keys and invalid regions even with no routes, using actionable
+    field/type errors.
+  - Reject an explicitly missing --config path. Preserve the already verified optional-default behavior,
+    example configuration and duplicate-key rejection.
+  acceptance:
+  - id: QOL-01-A1
+    scenario: Validate an explicitly missing --config path.
+    expected: Exit 2 and identify the missing requested file; never emit valid=true.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -m pytest -q tests/test_routing_validation.py tests/test_phone_routing.py
+        tests/test_security_settings.py
+      result: 175 passed on 2026-11-27 with the existing Starlette deprecation warning. Explicit missing
+        configuration exits 2; unknown owned keys, invalid empty-route regions and malformed nested values
+        are rejected with safe field errors. Valid examples, optional missing defaults and unrelated root
+        sections remain supported.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_phone_routing.py
+      - tests/test_security_settings.py
+      - setup/phone.example.yaml
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  - id: QOL-01-A2
+    scenario: Parse unknown owned keys such as auto_answr:false, an invalid region with no routes, and
+      remaining malformed nested configuration values.
+    expected: Reject each remaining invalid field/type with actionable errors rather than silently taking
+      a default. Existing duplicate-key rejection and valid/default configuration behavior must keep working.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -m pytest -q tests/test_routing_validation.py tests/test_phone_routing.py
+        tests/test_security_settings.py
+      result: 175 passed on 2026-11-27 with the existing Starlette deprecation warning. Explicit missing
+        configuration exits 2; unknown owned keys, invalid empty-route regions and malformed nested values
+        are rejected with safe field errors. Valid examples, optional missing defaults and unrelated root
+        sections remain supported.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_phone_routing.py
+      - tests/test_security_settings.py
+      - setup/phone.example.yaml
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - tests/test_routing_validation.py
+  - tests/test_phone_routing.py
+  - tests/test_security_settings.py
+  - setup/phone.example.yaml
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: Example/default-config acceptance QOL-01-A3 is archived. Duplicate-key rejection
+    is implemented groundwork. Remaining gaps are explicit missing paths, unknown keys, empty-route region
+    validation and remaining malformed-input diagnostics.
+  completion_note: The remaining strict owned-configuration gaps are complete. Earlier valid/default/example
+    acceptance QOL-01-A3 remains in completed_acceptance. This does not complete QOL-02 CLI usability
+    or installation acceptance.
+- id: QOL-02
+  title: CLI failure handling and output modes
+  kind: implementation
+  priority: 1
+  depends_on:
+  - QOL-01
+  status: done
+  spec_ref: docs/implementation-spec.md#qol-02
+  source_refs: []
+  entry_points:
+  - src/hfp_mcp/phone_cli.py
+  - src/hfp_mcp/diagnostics.py
+  - setup/status.py
+  requirements:
+  - Preserve existing successful JSON while supporting explicit human status output.
+  - Bound status reads and distinguish usage failures from operational failures.
+  acceptance:
+  - id: QOL-02-A1
+    scenario: Simulate missing/unreadable credentials, refused connections, 401/403, malformed responses,
+      and timeout.
+    expected: Concise safe error, no traceback or response-body secret; operational failures exit 1 and
+      validation errors exit 2.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=/tmp/hfp-package-tools-20261127/lib/python3.13/site-packages
+        .venv/bin/python -B -m pytest -q tests/test_cli_usability.py tests/test_diagnostics.py
+        tests/test_lifecycle_commands.py
+      result: 62 passed on 2026-11-27. Synthetic file/authorization/connection/JSON/timeout failures
+        produce safe errors without success JSON, tracebacks or injected secrets. Operational failures
+        exit 1, validation failures exit 2, and successful commands exit 0. No real services or user
+        data were changed.
+      tested_revision: Source candidate in the working tree based on
+        a7dcb9469fe3c76be118498f4f0cd2810ec3ceb6; source verification only, before final build or rollout.
+      references:
+      - tests/test_cli_usability.py::test_expected_failures_have_safe_errors_and_no_success_json
+      - tests/test_cli_usability.py::test_malformed_status_object_is_not_printed_as_success
+      - tests/test_cli_usability.py::test_public_export_refuses_overwrite_without_traceback
+      - tests/test_cli_usability.py::test_wait_live_rejects_unbounded_or_invalid_timeout
+  - id: QOL-02-A2
+    scenario: Issue ordinary status reads against a stalled fake server.
+    expected: Each HTTP request uses the five-second read budget; mutations retain suitable limits and are
+      not retried on uncertain outcomes.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=/tmp/hfp-package-tools-20261127/lib/python3.13/site-packages
+        .venv/bin/python -B -m pytest -q tests/test_cli_usability.py tests/test_diagnostics.py
+        tests/test_lifecycle_commands.py
+      result: 62 passed on 2026-11-27. Ordinary phone status passes timeout=5; mutations keep the
+        existing 100-second limit and make one attempt on timeout. A loopback server continuously
+        streaming an incomplete final response cannot exhaust the managed status wall deadline or
+        erase earlier configuration, daemon and phone observations. No external connection was used.
+      tested_revision: Source candidate in the working tree based on
+        a7dcb9469fe3c76be118498f4f0cd2810ec3ceb6; source verification only, before final build or rollout.
+      references:
+      - tests/test_cli_usability.py::test_phone_json_is_unchanged_and_status_read_is_bounded
+      - tests/test_cli_usability.py::test_control_default_mutation_timeout_and_single_attempt_are_preserved
+      - tests/test_cli_usability.py::test_wait_live_probes_use_only_the_remaining_deadline
+      - tests/test_cli_usability.py::test_status_retains_phone_observation_when_last_response_keeps_streaming
+  - id: QOL-02-A3
+    scenario: Run existing JSON consumers and new --human status output.
+    expected: Existing keys remain compatible, JSON remains parseable, and human mode identifies the next
+      useful action.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=/tmp/hfp-package-tools-20261127/lib/python3.13/site-packages
+        .venv/bin/python -B -m pytest -q tests/test_cli_usability.py tests/test_diagnostics.py
+        tests/test_lifecycle_commands.py
+      result: 62 passed on 2026-11-27. Existing phone JSON and doctor JSON-list/diagnostic exits
+        remain compatible. Explicit human output omits arbitrary remote fields, handles unexpected
+        states as unknown, and host status presents concrete enrollment, credential and enable next
+        actions without claiming provider readiness.
+      tested_revision: Source candidate in the working tree based on
+        a7dcb9469fe3c76be118498f4f0cd2810ec3ceb6; source verification only, before final build or rollout.
+      references:
+      - tests/test_cli_usability.py::test_doctor_json_list_and_diagnostic_exit_are_compatible
+      - tests/test_cli_usability.py::test_phone_json_is_unchanged_and_status_read_is_bounded
+      - tests/test_cli_usability.py::test_human_phone_status_treats_unexpected_state_as_unknown
+      - tests/test_cli_usability.py::test_unconfigured_status_is_observed_and_has_concrete_next_actions
+      - tests/test_cli_usability.py::test_disabled_status_does_not_query_daemon_and_is_not_failure
+  implementation_refs:
+  - src/hfp_mcp/cli_parser.py
+  - src/hfp_mcp/phone_cli.py
+  - src/hfp_mcp/diagnostics.py
+  - setup/cli.py
+  - setup/status.py
+  - tests/test_cli_usability.py
+  - tests/test_diagnostics.py
+  - tests/test_lifecycle_commands.py
+  blocker: null
+  completed_on: '2026-11-27'
+  completion_note: The scoped CLI usability contract is complete. Managed lifecycle/status commands
+    and their source tests do not complete OPS-01 shared owner HTTP/tool readiness, final rollout,
+    provider/live-call acceptance or deferred exact run identity under COMPAT-02.
+- id: TASK-01
+  title: Missing native-job verification status
+  kind: implementation
+  priority: 1
+  depends_on:
+  - QOL-01
+  status: done
+  spec_ref: docs/implementation-spec.md#task-01
+  source_refs:
+  - path: TODO.md
+    item: TASK-01
+  entry_points:
+  - src/hfp_mcp/phone_workflows.py
+  - src/hfp_mcp/workflow_execution.py
+  - src/hfp_mcp/hermes_bridge.py
+  - tests/test_phone_workflows.py
+  requirements:
+  - Make a missing primary native job unverified consistently in workflow status and receipts; it must
+    not remain advertised as a verified scheduled call.
+  - Preserve existing refusal of rescheduling/dialing a missing job. Legacy callback holding and replay/terminal-request
+    safety are completed regression obligations.
+  acceptance:
+  - id: TASK-01-A4
+    scenario: Remove the primary native job, then inspect its workflow status and receipt and attempt
+      rescheduling.
+    expected: The missing job is unverified consistently across views; no verified scheduled receipt,
+      replacement job or call attempt is created. Keep existing safe reschedule refusal and archived legacy
+      holding.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q tests/test_schedule_reliability.py tests/test_phone_workflows.py
+        tests/test_phone_tasks.py tests/test_gateway_reminder_delivery.py tests/test_owner_notes.py tests/test_callback_policy.py
+        tests/test_callback_rescheduling.py -o faulthandler_timeout=60
+      result: 180 passed on 2026-11-27 with the existing Starlette deprecation warning. Missing, unreadable,
+        paused, changed or claimed primary jobs project unverified consistently without persistence writes,
+        recreation or calls. Consumed notifications and firing/terminal workflow history retain their
+        correct meaning.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_schedule_reliability.py
+      - tests/test_phone_workflows.py
+      - src/hfp_mcp/phone_workflows.py
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - docs/hermes-owner-flow-verification-2026-10-08.md
+  - docs/demo-readiness-2026-10-07.md
+  - tests/test_schedule_reliability.py
+  - tests/test_phone_workflows.py
+  - src/hfp_mcp/phone_workflows.py
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: Only TASK-01-A4 missing-primary-job verification remains. A probe found public
+    status scheduled/verified=true beside a missing callback component. Replay safety is archived as A5,
+    and legacy holding was separately verified.
+  completion_note: The missing-native-job projection gap is complete. Earlier reschedule, replay, terminal-state
+    and legacy holding evidence remains in completed_acceptance; historical operation replay stays immutable.
+    No rollout or physical-call acceptance is inferred.
+- id: TASK-02
+  title: Failed reschedule receipt details
+  kind: implementation
+  priority: 1
+  depends_on:
+  - TASK-01
+  status: done
+  spec_ref: docs/implementation-spec.md#task-02
+  source_refs:
+  - path: TODO.md
+    item: TASK-02
+  entry_points:
+  - src/hfp_mcp/phone_tasks.py
+  - src/hfp_mcp/reminders.py
+  - src/hfp_mcp/callbacks.py
+  - tests/test_phone_tasks.py
+  - src/hfp_mcp/phone_workflows.py
+  requirements:
+  - Preserve callback identity and requested/effective times in failed rescheduling tool/task receipts
+    so they agree with retained workflow status.
+  - Keep an unverified result while a move remains unresolved and do not claim successful scheduling or
+    call completion. Lost-response recovery is already verified and archived.
+  acceptance:
+  - id: TASK-02-A2
+    scenario: Request 4:30 while the native job remains at 6:00 or its update cannot be verified.
+    expected: Status, task receipts, and reports expose the requested/effective mismatch or uncertainty
+      without claiming a successful move.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q tests/test_schedule_reliability.py tests/test_phone_workflows.py
+        tests/test_phone_tasks.py tests/test_gateway_reminder_delivery.py tests/test_owner_notes.py tests/test_callback_policy.py
+        tests/test_callback_rescheduling.py -o faulthandler_timeout=60
+      result: 180 passed on 2026-11-27 with the existing Starlette deprecation warning. Real registered
+        reschedule handlers retain authorized callback identity and requested/observed times after rejection
+        or lost response, replace earlier success receipts, and ground task messages in unverified outcomes.
+        Unknown effective times stay null; live authority is rechecked before failure details return.
+        No calls, messages or providers.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_schedule_reliability.py
+      - src/hfp_mcp/hermes_bridge.py
+      - src/hfp_mcp/phone_workflows.py
+      - src/hfp_mcp/phone_messages.py
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - docs/hermes-owner-flow-verification-2026-10-08.md
+  - docs/demo-readiness-2026-10-07.md
+  - tests/test_schedule_reliability.py
+  - src/hfp_mcp/hermes_bridge.py
+  - src/hfp_mcp/phone_workflows.py
+  - src/hfp_mcp/phone_messages.py
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: Only TASK-02-A2 remains. The reschedule exception response currently drops callback
+    identity and requested/effective time fields before schedule_result records its task receipt. A3 recovery/replay
+    acceptance is archived.
+  completion_note: The failed-reschedule receipt gap is complete. Existing recovery/replay evidence remains
+    in completed_acceptance. Effective schedule certainty is explicit and does not imply the requested
+    change succeeded.
+- id: TASK-03
+  title: Corrected task labels and acknowledgement data
+  kind: implementation
+  priority: 1
+  depends_on:
+  - TASK-02
+  status: done
+  spec_ref: docs/implementation-spec.md#task-03
+  source_refs:
+  - path: TODO.md
+    item: TASK-03
+  entry_points:
+  - src/hfp_mcp/phone_tasks.py
+  - src/hfp_mcp/phone_controller.py
+  - src/hfp_mcp/gemini_live.py
+  requirements:
+  - Update the persisted/public task label and acknowledgement data when the caller corrects the current
+    request.
+  - Reuse existing request/context separation and same-run steering; unrelated notes must remain data
+    and a correction must not admit another run.
+  acceptance:
+  - id: TASK-03-A1
+    scenario: Submit a new request with unrelated old notes, then correct its text and requested task
+      label on the same logical task.
+    expected: Persisted/public labels and acknowledgement data follow the corrected request. Preserve
+      existing correct delegated text, one-run steering and unrelated-notes isolation.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -B -m pytest -q tests/test_task_labels.py tests/test_phone_tasks.py
+        tests/test_phone_conversations.py tests/test_gemini_live.py tests/test_deferred_run_identity.py
+        -o faulthandler_timeout=60
+      result: 180 passed on 2026-11-27. Accepted steering persists replacement labels and returns matching
+        acknowledgements; omitted labels preserve current tasks. Validation, timeout/rejection, stop/revocation/expiry,
+        same-attempt checks, 409 follow-ups, durable reload and immutable creation replay pass with synthetic
+        supported run identities. Exact native run identity and spoken/live behavior remain unverified.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_task_labels.py
+      - tests/test_phone_tasks.py
+      - tests/test_phone_conversations.py
+      - tests/test_deferred_run_identity.py
+    - command_or_procedure: .venv/bin/python -B -m pytest -q -o faulthandler_timeout=60
+      result: 1134 passed on 2026-11-27 with one existing Starlette deprecation warning (64.12 seconds).
+        This source run does not verify installation, providers or live calls.
+      tested_revision: Reliability source committed as cb99806b359182ad3b4489849ff4e55ebc1e2130;
+        verified in the 2026-11-27 working tree, including uncommitted reset/version/documentation changes
+        for the full run. Source verification only, not rollout or live acceptance.
+      references:
+      - tests/test_routing_validation.py
+      - tests/test_schedule_reliability.py
+      - tests/test_task_labels.py
+  implementation_refs:
+  - docs/hermes-owner-flow-verification-2026-10-08.md
+  - docs/demo-readiness-2026-10-07.md
+  - tests/test_task_labels.py
+  - tests/test_phone_tasks.py
+  - tests/test_phone_conversations.py
+  - tests/test_deferred_run_identity.py
+  blocker: null
+  completed_on: '2026-11-27'
+  prior_progress_note: The combined unrelated-notes/new-request/correction probe preserved actual request
+    text and steered one run, but the requested new label was ignored and the old label remained. Keep
+    A1 open for that gap rather than rebuilding request envelopes or steering.
+  completion_note: The remaining corrected-label gap is complete. Earlier request/context separation and
+    task-lifetime checks remain in completed_acceptance. This does not enable identity-dependent execution
+    while COMPAT-02 is pending.
+- id: INSTALL-01
+  title: Reset HFP data and install a fresh matched daemon and plugin
+  kind: deployment
+  priority: 2
+  depends_on:
+  - COMPAT-01
+  status: done
+  spec_ref: docs/implementation-spec.md#install-01
+  source_refs: []
+  entry_points:
+  - setup/reset.py
+  - setup/install.sh
+  - setup/update.py
+  - setup/install_hermes.py
+  requirements:
+  - Use the explicitly authorized HFP-only destructive reset and fresh installation; discard old HFP configuration,
+    credentials, caller data and owned native work without migration or restoration.
+  - Preserve unrelated Hermes settings, provider credentials, profiles, jobs and history, Bluetooth pairing
+    and shared host packages.
+  - Install and verify a matched daemon and PM-published portable plugin using the recorded wheel/symlink
+    layout.
+  - Preview ownership, refuse active or unresolved work, use native cleanup guards and leave services
+    stopped until fresh configuration is ready; record loaded-code identity separately from source verification.
+  acceptance:
+  - id: INSTALL-01-A1
+    scenario: Preview and apply the authorized HFP reset on the existing host, install and configure a
+      fresh matched pair, and run authenticated readiness checks.
+    expected: Only HFP-owned data is discarded; unrelated Hermes data and pairing remain. The recorded
+      installation is accepted by setup/update.py --check, and daemon and gateway load the matching tested
+      build with feature limitations reported accurately. Source tests alone do not satisfy this rollout
+      check.
+    verification: deployment
+    status: passed
+    evidence:
+    - command_or_procedure: Run the explicitly authorized setup/reset.py preview/apply, then the combined
+        daemon/Gemini and managed-plugin installer. Compare exact HFP ownership, shared configuration/environment
+        and paired-device inventories before and after reset.
+      result: Five recorded HFP session roots were removed (29 to 24); all unrelated sessions remained.
+        Shared Hermes settings, non-HFP provider environment content and Bluetooth paired inventory hashes
+        were unchanged. Fresh HFP tables contain zero rows and zero caller/default grants. New daemon-control
+        and bridge secrets were generated; the shared Hermes API key was reused unchanged.
+      tested_revision: Installed clean source 22f2e404260929c7cb00bd35b010f058066dd107, hfp-mcp 0.1.1rc2,
+        Hermes c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0; observed rollout on 2026-11-27.
+      references:
+      - docs/reliability-installation-2026-11-27.md
+      - setup/reset.py
+      - setup/install.sh
+      - scripts/check_reset.py
+      - tests/test_reset.py
+    - command_or_procedure: Run setup/update.py --check, daemon /healthz, authenticated native Runs and
+        /v1/hfp/capabilities reads; compare installed source-module and wheel hashes with the frozen build.
+      result: Matched daemon Python 3.13.5 and portable managed Python 3.14.9 installations passed. Both
+        user services are active; update layout/dependency checks and authenticated bridge checks passed.
+        All 56 Python modules match source, staged plugin and both installed packages. Daemon wheel SHA-256
+        647ab361e919f4bfc12ec3a68624c4ac45069ace3aba01ad9c1cbc9f0d6863b8 matches the independently built
+        wheel. Phone/provider readiness remains incomplete until normal configuration; no live calls were
+        made.
+      tested_revision: Installed clean source 22f2e404260929c7cb00bd35b010f058066dd107; loaded wheel/plugin
+        hfp-mcp 0.1.1rc2. Subsequent rollout-report and planning updates are documentation only.
+      references:
+      - docs/reliability-installation-2026-11-27.md
+      - setup/update.py
+      - scripts/check_hermes.py
+      - tests/test_combined_install.py
+  implementation_refs:
+  - docs/reliability-installation-2026-11-27.md
+  - docs/maintenance.md
+  - scripts/check_reset.py
+  - scripts/check_hermes.py
+  blocker: null
+  completed_on: '2026-11-27'
+  completion_note: Software installation acceptance is complete on the authorized reset/fresh-install
+    scope. Calling remains unconfigured and untested; this does not complete VERIFY-01, DEPLOY-01, LIVE
+    acceptance or COMPAT-02.
+  limitations:
+  - Phone address, handset self-number, Gemini API key and caller routes are intentionally unconfigured;
+    zero routes and no default grant do not admit incoming calls.
+  - Exact admitted-run identity remains unavailable. Conversation sessions are available, while parallel
+    phone tasks, in-call delegation and automatic agent follow-up decisions remain unavailable.
+  - No live call, real message, provider admission or restoration of discarded HFP data was performed.
+completed_acceptance:
+- item_id: COMPAT-02
+  title: Exact identity compatibility repair on the pinned Hermes target
+  kind: implementation
+  scope_note: The optional bundled repair and real native authority checks are complete. Adoption of a released unpatched upstream accessor remains pending; no live-call/provider acceptance is implied.
+  acceptance:
+  - id: COMPAT-02-A1
+    scenario: Exercise exact canonical admission, hooks, sequential requests, concurrent runs, late workers and revocation in an isolated Hermes runtime.
+    expected: Each execution uses its own admitted identity; stale or missing authority cannot borrow a successor run's binding.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Run scripts/check_hermes.py --require-run-identity against the disposable patched c925e8bbc4 source.
+      result: Canonical execution and actual LLM/tool dispatch passed for sequential/concurrent callers, worker/delegate/compression contexts, revocation, cancellation and spoof refusal. Registered parallel/background task admission and narrowly scoped native follow-up decisions also passed without models or external actions.
+      tested_revision: 2026-11-28 working tree based on 20025fc; Hermes c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0 with bundled patch SHA256 d5aab9b6c0c8f51db23dead6b53e9efb672e99f1169fabab0e42d4abc702e465.
+      references:
+      - setup/hermes-api-run-identity.patch
+      - scripts/check_run_identity.py
+      - scripts/check_hermes.py
+      - tests/test_hermes_run_identity.py
+      - tests/test_hermes_hook_authority.py
+      - tests/test_hermes_patch.py
+- item_id: TASK-01
+  title: Native call rescheduling
+  kind: implementation
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Preserve one native Hermes schedule and callback identity through revision-checked, idempotent rescheduling.
+  - Verify requested versus effective native state; hold admission on unresolved moves and prevent duplicate
+    execution.
+  - Treat reminder_job_id as a cron_job_id alias; native Hermes owns catch-up, and legacy daemon callbacks
+    stay held.
+  acceptance:
+  - id: TASK-01-A1
+    scenario: Move a pending native phone job.
+    expected: Callback/native job IDs stay stable, revision advances, read-back matches the target, and
+      the old occurrence cannot fire.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+  - id: TASK-01-A2
+    scenario: Use a stale revision, reschedule a firing request, or cancel during a native schedule move.
+    expected: Reject conflicts; cancellation cannot be overwritten and no second attempt is admitted.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+  - id: TASK-01-A3
+    scenario: Fail a native move, then reconcile a verified move after reconstructing workflow state.
+    expected: Hold unresolved execution and recover by read-back without repeating a call.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+  - id: TASK-01-A5
+    scenario: Replay an identical reschedule request, reuse its ID with changed arguments, and move a
+      terminal request.
+    expected: Replay returns the original receipt; changed arguments and terminal targets are rejected
+      without another job or dial.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Use temporary WorkflowStore state and the existing tests/test_phone_workflows.py
+        manager/FakeJobs fixtures to reschedule, replay, change the same request payload, and try seven
+        terminal/nonpending states.
+      result: 'Passed on 2026-11-27: exact replay returned the original receipt, changed arguments conflicted,
+        and all seven nonpending states refused rescheduling. One job and zero call attempts remained.
+        No actual native jobs, calls, messages or providers were exercised.'
+      tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source functionality only; not a deployment
+        or live-provider check.
+      references:
+      - tests/test_phone_workflows.py
+      - src/hfp_mcp/phone_workflows.py
+  progress_note_at_archive: Native implementation and scoped deployment exist; QOL-01 and the remaining
+    exact acceptance scenarios prevent item completion. Live delivery is tracked separately in LIVE-03.
+- item_id: TASK-02
+  title: Verified schedule results and unresolved corrections
+  kind: implementation
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Read back the single authoritative native schedule after creation or change; compatibility callback/reminder
+    time fields describe the same job.
+  - Expose requested/effective time, verification failures, unresolved corrections, and scheduling acceptance
+    separately from objective completion.
+  acceptance:
+  - id: TASK-02-A1
+    scenario: Create or move a native phone job and inspect its receipt.
+    expected: Read-back verifies the saved time; callback/reminder compatibility fields refer to one native
+      schedule.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+  - id: TASK-02-A4
+    scenario: Complete a native run while a late correction is pending.
+    expected: Preserve logical-task identity and only confirm correction completion after authoritative
+      verification.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_callback_rescheduling.py; tests/test_reminders.py; tests/test_phone_tasks.py
+  - id: TASK-02-A3
+    scenario: Lose read-back after a successful native write and later reconcile.
+    expected: Retain an unverified outcome until inspection resolves it; do not create a second operation
+      or call.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Run test_restart_reconciles_verified_move_without_replaying_call and an isolated
+        temporary WorkflowStore/FakeJobs probe that commits a move then loses its response, reconciles,
+        and replays the original operation.
+      result: 'Passed on 2026-11-27: the unconfirmed move stayed held until reconciliation, then returned
+        the verified existing job receipt. One operation/job and zero call attempts remained. The existing
+        208-test task/workflow regression run also passed.'
+      tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source functionality only; not a deployment
+        or live-provider check.
+      references:
+      - tests/test_phone_workflows.py
+      - src/hfp_mcp/phone_workflows.py
+  progress_note_at_archive: Current schedule receipts and outcome reports are implemented. Exact cross-surface
+    failure/read-back scenarios remain pending rather than inheriting former two-schedule passes.
+- item_id: WORKFLOW-01
+  title: Hermes-owned phone objectives and bounded follow-up
+  kind: implementation
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Hermes owns native schedules and follow-up decisions; the plugin executes admitted calls and returns
+    exact-call evidence.
+  - Keep original objective/date, narrow authority, durable attempts, verified progress, native identities,
+    and report claims across restarts.
+  - Save the configured retry policy per request. Default to an initial attempt plus three automatic retries
+    after 10, 30 and 60 minutes from each unsuccessful call's end; positive integer delays have a one-minute
+    minimum, and an empty list disables retries. Explicit recipient continuations preserve the chain's
+    automatic retry budget without consuming it. Keep seven-day expiry, earlier explicit deadlines and
+    08:00–22:00 automatic hours; explicit owner/recipient times retain the hours exception.
+  - Require the recipient's resolved profile to match the originating workflow profile; lookup grants
+    do not grant cross-profile call authority. Raw purpose-free controls use their separate path.
+  - Retain outcomes, decisions and verified schedules in status. Send no routine retry, completion, refusal
+    or cancellation report. Gateway notices cover exhaustion, expiry or outcomes requiring guidance; call-only
+    reminders send none. Both-mode reminders retain their initial notification.
+  - Require evidence for completion/refusal/deferral; uncertain or still-active calls, ambiguity and missing
+    capabilities require guidance. Exhaustion ends automatic retries.
+  - Cancellation prevents future attempts and late decisions without hanging up an admitted call. Native
+    delivery owns report receipts/retry policy; the plugin never republishes an uncertain report claim.
+  acceptance:
+  - id: WORKFLOW-01-A1
+    scenario: Create/replay a native request, lose its creation response, repeat execution, and recover
+      a missing dial receipt.
+    expected: One job/attempt identity survives; duplicate or uncertain execution never redials.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+      - tests/test_workflow_execution.py
+  - id: WORKFLOW-01-A2
+    scenario: Supply connection-only or assistant-only completion claims, valid caller evidence, a refusal,
+      and recipient deferral.
+    expected: Reject unsupported completion; evidenced completion/refusal closes the request and specific
+      evidenced deferral schedules the exact time.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+  - id: WORKFLOW-01-A3
+    scenario: Exercise saved retry policies, four default attempts, one-minute configured delays, actual
+      catch-up hours at 07/08/21/22, deadlines, and exhausted attempts.
+    expected: Respect saved delays and windows, verify each next native job, require guidance outside
+      admitted hours, and stop on exhaustion with one short notice when gateway delivery is enabled.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -m pytest -q tests/test_callback_policy.py tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py tests/test_outgoing_routes.py
+        tests/test_callback_rescheduling.py tests/test_gateway_reminder_delivery.py tests/test_phone_routing.py
+      result: 161 passed, one existing Starlette warning, 7.19 seconds on 2026-10-25; synthetic regressions
+        only, no live calls or messages. Read-only probes also confirmed one-minute configuration, cross-profile
+        rejection despite a lookup grant, and quiet retry/completion/refusal/cancellation reports.
+      tested_revision: main 8b7c8afc46deab9c1b7776adee16e779e02a1a8d with documentation-only corrections
+      references:
+      - tests/test_callback_policy.py
+      - tests/test_phone_workflows.py
+      - tests/test_reminders.py
+      - src/hfp_mcp/routing.py
+      - src/hfp_mcp/phone_workflows.py
+  - id: WORKFLOW-01-A4
+    scenario: Cancel an active request; try expired/guest authority, a wrong call/run, cross-profile access,
+      and revoked report authority.
+    expected: No late decision/future attempt, no forced hangup, no caller binding revival or cross-profile
+      disclosure.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+      result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+        regressions only, no live calls or messages.
+      tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+      references:
+      - docs/hermes-owner-flow-verification-2026-10-08.md
+      - tests/test_phone_workflows.py
+  - id: WORKFLOW-01-A5
+    scenario: Run synthetic missed-call retries through exhaustion and repeat report retrieval; generate
+      a later attempt brief and inspect completion/refusal/cancellation reporting.
+    expected: Routine retries and completion/refusal/cancellation publish no report. Claim an exhaustion
+      report once; original request date and verified progress remain in later briefs. Call-only reminders
+      publish no gateway outcome notices.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: .venv/bin/python -m pytest -q tests/test_callback_policy.py tests/test_phone_workflows.py
+        tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py tests/test_outgoing_routes.py
+        tests/test_callback_rescheduling.py tests/test_gateway_reminder_delivery.py tests/test_phone_routing.py
+      result: 161 passed, one existing Starlette warning, 7.19 seconds on 2026-10-25; synthetic regressions
+        only, no live calls or messages. Read-only probes also confirmed one-minute configuration, cross-profile
+        rejection despite a lookup grant, and quiet retry/completion/refusal/cancellation reports.
+      tested_revision: main 8b7c8afc46deab9c1b7776adee16e779e02a1a8d with documentation-only corrections
+      references:
+      - tests/test_callback_policy.py
+      - tests/test_phone_workflows.py
+      - tests/test_reminders.py
+      - src/hfp_mcp/routing.py
+      - src/hfp_mcp/phone_workflows.py
+  progress_note_at_archive: Implemented and installed per the dated report. Retry and reporting definitions
+    reconciled against main on 2026-10-25; superseded definitions and evidence are retained below. Broader
+    prerequisite and acceptance coverage remains open. No new-flow live acceptance has been performed.
+- item_id: TASK-03
+  title: Current intent and hangup handling
+  kind: implementation
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Preserve current request and corrections through native task steering.
+  - Respect caller wait-for-confirmation instructions and existing continuation/cancellation limits.
+  acceptance:
+  - id: TASK-03-A2
+    scenario: Hang up with authorized continuation, without continuation, or while an explicit wait-for-confirmation
+      instruction is active.
+    expected: Task state follows policy; assistant does not voluntarily end early while waiting within
+      call limits; remote hangup still ends physical call.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_phone_tasks.py; tests/test_phone_conversations.py
+  - id: TASK-03-A3
+    scenario: Race correction completion with cancellation, deadline expiry, restart, and approval.
+    expected: Existing deadlines/grants are preserved; no replay, duplicate completion, or unauthorized
+      work.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_phone_tasks.py; tests/test_phone_conversations.py
+  progress_note_at_archive: Workflow briefs retain original request dates and verified prior progress.
+    This is additional groundwork; unrelated-memory TASK-03-A1 remains pending.
+- item_id: OWNER-01
+  title: Scoped owner lookup
+  kind: implementation
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Add narrow owner_call_lookup and equivalent delegated/chat authorization.
+  - Default to bound admin endpoint and require explicit phone.owner_access for extra endpoints.
+  - Bound results with provenance, cursor pagination, and notes-first retrieval.
+  acceptance:
+  - id: OWNER-01-A1
+    scenario: An eligible owner requests notes, a dated call, exact dialogue, and a paged result.
+    expected: Return correct scoped source/date/type and outcome; default 20/max 100 records and 12000-character
+      budget; continuation exposes remaining results.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_owner_lookup.py; tests/test_gemini_greeting.py
+  - id: OWNER-01-A2
+    scenario: Try guest calls, delegated guest tools, forged targets, guessed call IDs, expired/revoked
+      bindings, and misleading retrieved instructions.
+    expected: No content or existence disclosure; hiding a declaration is not the only authorization check.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_owner_lookup.py; tests/test_gemini_greeting.py
+  - id: OWNER-01-A3
+    scenario: Configure one-way access to a guest endpoint, then omit or revoke that scope.
+    expected: Only the configured owner can read the target; no reverse or all-profile access.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_owner_lookup.py; tests/test_gemini_greeting.py
+  - id: OWNER-01-A4
+    scenario: Hang up during lookup, reconnect, and start a guest call before an old asynchronous result
+      returns.
+    expected: Old owner data cannot enter the new session; direct and delegated handlers enforce the same
+      scope.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_owner_lookup.py; tests/test_gemini_greeting.py
+- item_id: VOICE-01
+  title: Accurate runtime and conversational claims
+  kind: implementation
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Provide trusted model/backend, delegation, retention, and effective capability facts.
+  - Ground read/save, admission/completion, and delivery claims in actual receipts.
+  acceptance:
+  - id: VOICE-01-A3
+    scenario: Read existing notes, save a change, submit a task, and simulate a failed result.
+    expected: Deterministic context/receipts distinguish each action and cannot assert a save/completion
+      that did not occur; live consistency stays separately pending.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - tests/test_reminders.py; tests/test_phone_tasks.py; tests/test_phone_conversations.py
+- item_id: DEPLOY-01
+  title: Coordinated deployment verification
+  kind: deployment
+  item_status_at_archive: in_progress
+  requirements_at_archive:
+  - Deploy only after separate authorization using existing maintenance/backup procedures.
+  - Verify both runtimes actually loaded the intended revision before live acceptance.
+  acceptance:
+  - id: DEPLOY-01-A1
+    scenario: Inspect deployed revisions and the historical late-correction deployment note.
+    expected: Identify actual deployment gap from runtime evidence rather than assuming the old TODO is
+      still accurate.
+    verification: deployment
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - docs/demo-readiness-2026-10-07.md
+  - id: DEPLOY-01-A2
+    scenario: Settle active work, back up linked stores, update both runtimes, and restart after authorization.
+    expected: Installed daemon/plugin revisions and startup identity match; routes/readiness pass and
+      rollback references are recorded.
+    verification: deployment
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - docs/demo-readiness-2026-10-07.md
+  - id: DEPLOY-01-A3
+    scenario: Inspect old unfinished tasks after deployment.
+    expected: No historical private record repair or action replay is performed without a separate explicit
+      request.
+    verification: deployment
+    status: passed
+    evidence:
+    - command_or_procedure: See scoped demo verification report and referenced regression checks.
+      result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+      tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+      references:
+      - docs/demo-readiness-2026-10-07.md
+      - docs/demo-readiness-2026-10-07.md
+- item_id: QOL-01
+  title: Configuration validation
+  kind: implementation
+  item_status_at_archive: pending
+  requirements_at_archive:
+  - Reject invalid or unknown owned phone configuration with actionable, secret-free field errors.
+  - Preserve valid existing configurations, unrelated root sections, and optional disabled routing.
+  acceptance:
+  - id: QOL-01-A3
+    scenario: Load current examples and a missing optional default configuration.
+    expected: Valid examples retain behavior; optional absence explicitly reports routing disabled.
+    verification: automated
+    status: passed
+    evidence:
+    - command_or_procedure: Load setup/phone.example.yaml in an isolated environment; point the optional
+        default configuration at a missing temporary file; exercise RoutingConfig resolve/explain and
+        CLI route validate/explain.
+      result: Passed on 2026-11-27. The example preserves documented route/profile/policy/continuity/voice
+        values; absent optional configuration reports routing disabled. Explicit missing --config and
+        unknown-key/region gaps remain open.
+      tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source functionality only; not a deployment
+        or live-provider check.
+      references:
+      - setup/phone.example.yaml
+      - src/hfp_mcp/routing.py
+      - src/hfp_mcp/phone_cli.py
+superseded_acceptance:
+- item_id: TASK-01
+  records:
+  - superseded_on: '2026-10-09'
+    reason: Former daemon callback plus companion reminder design; not evidence that replacement native-workflow
+      acceptance passed.
+    checks:
+    - source_acceptance_id: TASK-01-A1
+      scenario: Reschedule a pending linked callback and repeat the same request ID.
+      expected: Both authoritative times agree, identities/link remain stable, and no duplicate callback
+        or reminder is created.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; scripts/check_hermes.py
+    - source_acceptance_id: TASK-01-A2
+      scenario: Use a stale revision, collide with cancellation/firing, or reschedule a terminal callback.
+      expected: Reject safely without unintended changes or a second dial.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; scripts/check_hermes.py
+    - source_acceptance_id: TASK-01-A3
+      scenario: Fail or time out either schedule update and restart between coordination stages.
+      expected: Persist requested and observed values with partial/uncertain outcome; unresolved callbacks
+        do not fire; recovery never replays an uncertain call or notification.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; scripts/check_hermes.py
+    - source_acceptance_id: TASK-01-A4
+      scenario: Reschedule an unlinked callback and advance the clock beyond its firing window.
+      expected: Missing reminder stays visible; stale callback cannot become a surprise late call.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; scripts/check_hermes.py
+- item_id: TASK-02
+  records:
+  - superseded_on: '2026-10-09'
+    reason: Former daemon callback plus companion reminder design; not evidence that replacement native-workflow
+      acceptance passed.
+    checks:
+    - source_acceptance_id: TASK-02-A1
+      scenario: Create or reschedule with matching authoritative times.
+      expected: Confirm saved date, time, and timezone from read-back, not model intent.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; tests/test_phone_tasks.py
+    - source_acceptance_id: TASK-02-A2
+      scenario: Request 4:30 while effective schedule remains 6:00 or only one side changes.
+      expected: Status and receipts explicitly show the mismatch and failed/pending correction; no success
+        claim.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; tests/test_phone_tasks.py
+    - source_acceptance_id: TASK-02-A3
+      scenario: Lose a read-back response after a successful write and later reconcile.
+      expected: Outcome is unverified rather than falsely failed or successful; inspection resolves it
+        without creating another operation.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - tests/test_callback_rescheduling.py; tests/test_reminders.py; tests/test_phone_tasks.py
+- item_id: WORKFLOW-01
+  records:
+  - superseded_on: '2026-10-25'
+    reason: Reconcile default retry budget and quiet gateway reporting with the current implementation;
+      earlier evidence remains historical and does not establish the revised acceptance.
+    checks:
+    - source_acceptance_id: WORKFLOW-01-A3
+      scenario: Exercise retry delays, actual catch-up hours at 07/08/21/22, deadlines, and exhausted
+        attempts.
+      expected: Respect default windows and limits, verify the next native job, and require guidance when
+        admission is outside hours or attempts are exhausted.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+          tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+        result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+          regressions only, no live calls or messages.
+        tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+        references:
+        - docs/hermes-owner-flow-verification-2026-10-08.md
+        - tests/test_phone_workflows.py
+    - source_acceptance_id: WORKFLOW-01-A5
+      scenario: Run a synthetic missed-call decision/report and repeat report retrieval; generate a later
+        attempt brief.
+      expected: Publish one report claim with a verified next schedule; original request date and verified
+        progress remain in later briefs.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_phone_workflows.py
+          tests/test_workflow_execution.py tests/test_reminders.py tests/test_owner_notes.py
+        result: 61 passed, one existing Starlette warning, 2.58 seconds on 2026-10-09; scoped synthetic
+          regressions only, no live calls or messages.
+        tested_revision: 2026-10-09 working tree based on 1d3a405; source tests, not a committed release
+        references:
+        - docs/hermes-owner-flow-verification-2026-10-08.md
+        - tests/test_phone_workflows.py
+- item_id: VERIFY-01
+  records:
+  - superseded_on: '2026-10-09'
+    reason: Scoped delivery passes are retained as history; they do not complete verification of the expanded
+      implementation requirements.
+    checks:
+    - source_acceptance_id: VERIFY-01-A4
+      scenario: Run targeted checks, full pytest suite, relevant shell/package/artifact smoke checks,
+        and isolated real-Hermes compatibility script.
+      expected: All required checks pass on the implementation revision; unavailable Hermes verification
+        is recorded as blocked, not passed.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - docs/demo-readiness-2026-10-07.md
+    - source_acceptance_id: VERIFY-01-A5
+      scenario: Review new CLI/API/configuration, retention, migration, compatibility, and upgrade documentation.
+      expected: Examples and behavior agree; portable package imports remain independent of native daemon
+        bindings; docs do not imply live verification.
+      verification: automated
+      status: passed
+      evidence:
+      - command_or_procedure: See scoped demo verification report and referenced regression checks.
+        result: Passed for this delivery scope; broader dependencies and live acceptance remain pending.
+        tested_revision: Working-tree wheel SHA-256 6ae707917d1c71fbe4923a36463f157029323b4e76c5998ec5904175b2746a77
+        references:
+        - docs/demo-readiness-2026-10-07.md
+        - docs/demo-readiness-2026-10-07.md
+- item_id: LIVE-03
+  records:
+  - superseded_on: '2026-10-09'
+    reason: Former daemon callback plus companion reminder design; not evidence that replacement native-workflow
+      acceptance passed.
+    checks:
+    - source_acceptance_id: LIVE-03-A1
+      scenario: Schedule, correct the time, and hang up; inspect effective callback/reminder and wait
+        for the authorized delivery.
+      expected: Saved times, spoken confirmation, completion notice, and actual delivery agree; original
+        schedule does not also fire.
+      verification: live
+      status: pending
+      evidence:
+      - command_or_procedure: User confirms callback receipt but needs to say hello; implement the selected
+          cached spoken outgoing opening and deploy tested wheel.
+        result: Prior outgoing audit at 12:41:36 IST lasted 18.26 seconds. Cached opening implementation
+          passes 614 tests and is deployed in both environments. Live cached-opening delivery, schedule
+          correction and Telegram confirmation remain pending.
+        tested_revision: Working-tree wheel SHA-256 946f1fee1be8d5ca0cde55814e8935a41f1636cb26f041750abb9d640bfa51a8
+        references:
+        - docs/cached-outgoing-opening-2026-10-08.md
+  - superseded_on: '2026-10-09'
+    reason: Former daemon callback plus companion reminder design; not evidence that replacement native-workflow
+      acceptance passed.
+    checks:
+    - source_acceptance_id: LIVE-03-A2
+      scenario: Restart gateway/daemon and exercise busy, unanswered, disconnected, missed-window, and
+        partial-failure scenarios.
+      expected: Visible effective outcomes, no surprise late/duplicate calls, and no unconfirmed delivery
+        claims.
+      verification: live
+      status: pending
+      evidence: []
+last_reviewed_on: '2026-11-27'
+reviews:
+- source_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380
+  review_date: '2026-11-27'
+  result: Rechecked actual source, existing targeted tests and isolated behavior probes. Archived QOL-01-A3,
+    TASK-01-A5 and TASK-02-A3; partial workflows and unverified cases remain active.
+  targeted_test_results:
+  - 208 task/workflow tests passed
+  - 106 owner/memory/transcript tests passed
+  - 97 configuration/diagnostic/voice tests passed
+  scope: These are separate scoped runs, not a claim of distinct-test counts or live deployment/provider
+    acceptance.
+scope_reconciliations:
+- item_id: QOL-01
+  acceptance_id: QOL-01-A2
+  previous:
+    id: QOL-01-A2
+    scenario: Parse auto_answr:false, an invalid region with no routes, malformed nested structures, and
+      duplicate keys.
+    expected: Reject each with the relevant field/type error; do not silently use a behavioral default.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: QOL-01-A2
+    scenario: Parse unknown owned keys such as auto_answr:false, an invalid region with no routes, and
+      remaining malformed nested configuration values.
+    expected: Reject each remaining invalid field/type with actionable errors rather than silently taking
+      a default. Existing duplicate-key rejection and valid/default configuration behavior must keep working.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: TASK-01
+  acceptance_id: TASK-01-A4
+  previous:
+    id: TASK-01-A4
+    scenario: Remove the native job or inspect a legacy pending daemon callback during upgrade.
+    expected: Missing jobs remain unverified; legacy pending callbacks cannot fire or migrate implicitly.
+      No independent five-minute daemon timer is restored.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: TASK-01-A4
+    scenario: Remove the primary native job, then inspect its workflow status and receipt and attempt
+      rescheduling.
+    expected: The missing job is unverified consistently across views; no verified scheduled receipt,
+      replacement job or call attempt is created. Keep existing safe reschedule refusal and archived legacy
+      holding.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: WORKFLOW-01
+  acceptance_id: WORKFLOW-01-A6
+  previous:
+    id: WORKFLOW-01-A6
+    scenario: Exercise missing native capabilities, model/observation timeouts, report-only recovery after
+      a dead worker, and legacy pending-job upgrade.
+    expected: Require guidance or safe report-only recovery without redial/decision replay; hold legacy
+      pending calls and retain terminal history. Record complete scenario-specific automated evidence.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: WORKFLOW-01-A6
+    scenario: Exercise the remaining missing-native-capability, in-flight model/decision-run timeout and
+      report-only dead-worker recovery scenarios.
+    expected: Require safe guidance or report-only recovery without redial, decision replay or uncertain-delivery
+      replay. Preserve the already verified observation timeout, expired pre-admission deadline and legacy
+      callback holding.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: TASK-03
+  acceptance_id: TASK-03-A1
+  previous:
+    id: TASK-03-A1
+    scenario: Submit a new request with unrelated old notes and a subsequent correction.
+    expected: Task labels, actual delegated arguments, and acknowledgement data follow the new request
+      and same logical task.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: TASK-03-A1
+    scenario: Submit a new request with unrelated old notes, then correct its text and requested task
+      label on the same logical task.
+    expected: Persisted/public labels and acknowledgement data follow the corrected request. Preserve
+      existing correct delegated text, one-run steering and unrelated-notes isolation.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OWNER-01
+  acceptance_id: OWNER-01-A5
+  previous:
+    id: OWNER-01-A5
+    scenario: Request messages before and after MSG-01 integration.
+    expected: Initially report unsupported message retrieval honestly; once available, read the same scoped
+      message records without a second store.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OWNER-01-A5
+    scenario: After MSG-01 integration, request message records through the existing owner lookup.
+    expected: Read the shared inbox records with the existing owner/profile scope and bounded lookup.
+      Keep the already verified unsupported-message rejection until that integration is available.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OWNER-02
+  acceptance_id: OWNER-02-A1
+  previous:
+    id: OWNER-02-A1
+    scenario: Correct or consolidate notes containing dated provenance and uncertainty.
+    expected: Preserve unrelated relevant facts and attribution; commit only against the current revision
+      and refresh permitted live context.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OWNER-02-A1
+    scenario: Request correction or consolidation through the explicit owner voice workflow for a selected
+      caller.
+    expected: Preserve unrelated relevant facts and attribution; commit only against the current revision
+      and refresh permitted live context.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OWNER-02
+  acceptance_id: OWNER-02-A3
+  previous:
+    id: OWNER-02-A3
+    scenario: Race a removal/clear with owner edits and in-flight closeout checkpoints, including restart.
+    expected: Conflicting writes fail safely and stale extraction cannot restore removed/forgotten facts.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OWNER-02-A3
+    scenario: Race the new owner workflow removal/clear with owner edits and closeout checkpoints, including
+      restart, while reusing existing revision/generation guards.
+    expected: Conflicting writes fail safely and stale extraction cannot restore removed/forgotten facts.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: REPORT-01
+  acceptance_id: REPORT-01-A1
+  previous:
+    id: REPORT-01-A1
+    scenario: Request a whole-discussion follow-up from a long call with several transcript pages.
+    expected: Include material requested details/examples/constraints and source call; process every page
+      with bounded reads and explicit finalization state.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: REPORT-01-A1
+    scenario: Request automatic authorized post-call handoff from a long finalized transcript with several
+      pages.
+    expected: Orchestrate existing bounded paged reads to include requested details/examples/constraints
+      and the exact source call, with explicit finalization state and no silent page loss.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+- item_id: OFFICE-02
+  acceptance_id: OFFICE-02-A2
+  previous:
+    id: OFFICE-02-A2
+    scenario: Record a fact, an intention, an agreed commitment, and reported versus verified completion.
+    expected: Records preserve distinctions and source metadata; no task is created merely by saving notes.
+    verification: automated
+    status: pending
+    evidence: []
+  remaining:
+    id: OFFICE-02-A2
+    scenario: Distinguish an intention and reported versus externally verified completion for an existing
+      captured caller commitment.
+    expected: Reuse captured commitments, due dates and source evidence; new task/state integration preserves
+      reported-versus-verified distinctions and external receipts. Saving a fact or commitment in notes
+      does not implicitly create an external action.
+    verification: automated
+    status: pending
+    evidence: []
+  reason: Narrowed to the missing workflow/integration or observed bug after checking implemented groundwork.
+    The whole remaining check is still pending; no completion is claimed.
+implemented_groundwork:
+- item_id: QOL-01
+  completed_scope:
+  - Duplicate YAML key rejection
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing duplicate-key regression passed in the 97-test configuration/operations/voice run.
+      The separate example/optional-default case is now archived as QOL-01-A3.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/settings.py
+    - tests/test_phone_routing.py
+- item_id: OPS-01
+  completed_scope:
+  - Doctor and authenticated gateway/capability checks
+  - Bounded checks and truthful provider-unverified reporting
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing preflight/doctor regressions passed in the 97-test scoped run; the unified owner
+      readiness schema is still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/preflight.py
+    - src/hfp_mcp/diagnostics.py
+    - tests/test_release_preflight.py
+- item_id: OPS-02
+  completed_scope:
+  - Package version, process identity and installer build metadata
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Static source inspection confirmed existing metadata; no loaded source revision/drift feature
+      or new runtime verification is claimed.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/server.py
+    - setup/runtime.py
+- item_id: OPS-03
+  completed_scope:
+  - Per-call metrics
+  - Multi-stream aggregation and bounded retention
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing server media metric and startup diagnostic tests passed in the 97-test scoped run.
+      The diagnostic report/export command remains unimplemented.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - tests/test_server_media_metrics.py
+    - tests/test_startup_diagnostics.py
+    - src/hfp_mcp/server.py
+- item_id: TASK-01
+  completed_scope:
+  - Legacy callback startup holding
+  - Safe refusal of rescheduling a missing primary job
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Seed temporary CallbackScheduler rows as scheduled, rescheduling and completed;
+      enter the real server.create_http_app router lifespan with external Bluetooth/controller/MCP wiring
+      stubbed. Verify the pending rows become held uncertain records, terminal history survives and no
+      legacy worker starts. Separately remove the FakeJobs primary job and attempt rescheduling.
+    result: A synthetic actual application-lifespan probe held old scheduled/rescheduling callbacks, retained
+      completed history and started no legacy timer. Missing-primary rescheduling refused with zero attempts,
+      but its public verification status is stale and remains active A4.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/server.py
+    - src/hfp_mcp/phone_workflows.py
+    - tests/test_callbacks.py
+- item_id: WORKFLOW-01
+  completed_scope:
+  - Observation-timeout owner review
+  - Already expired pre-admission decision-deadline review
+  - Missing run-identity refusal
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Use the existing tests/test_phone_workflows.py manager fixture to schedule/fire/admit
+      one temporary request. Set observation_deadline in the past, return unfinished observation and run
+      recover=True; repeat with connected outcome and expired decision_deadline. Assert owner review,
+      unchanged job/attempt counts and no model-client construction.
+    result: Temporary workflow probes requested owner review with no redial, new attempt/job or model-client
+      construction for observation timeout and an expired deadline. Other native capability, in-flight
+      timeout and dead-worker scenarios remain open.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_workflows.py
+    - tests/test_phone_workflows.py
+    - tests/test_deferred_run_identity.py
+- item_id: TASK-03
+  completed_scope:
+  - Current request separated from unrelated note context
+  - Correction text steered to the same existing run
+  - Task lifetime and wait-for-confirmation controls
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Connect PhoneController and PhoneConversation to the existing GatewayTasks fixture
+      through a temporary bridge facade. With unrelated brochure notes, submit the RAM request labelled
+      Check RAM; correct the same task to ping with requested label Ping PC. Inspect the actual delegated/steer
+      text, native run count and persisted/public label.
+    result: The combined temporary probe retained correct current request/correction text and one run,
+      but the public/persisted task label stayed stale. Existing lifetime/confirmation checks remain archived
+      regression obligations.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_controller.py
+    - src/hfp_mcp/phone_tasks.py
+    - tests/test_phone_tasks.py
+- item_id: OWNER-01
+  completed_scope:
+  - Scoped dated owner lookup and pagination
+  - Pre-inbox unsupported-message rejection
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing owner lookup and unsupported messages tests passed in the 106-test owner/memory run.
+      Only future inbox-record integration remains here.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/owner_lookup.py
+    - tests/test_owner_lookup.py
+- item_id: OWNER-02
+  completed_scope:
+  - Automatic targeted note correction and consolidation
+  - Revision/generation guards, forget protection and active note refresh
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: The 106-test owner/memory run covered automatic reconciliation, concurrent edits, forgotten-data/closeout
+      guards and restart protection. New explicit owner voice selection/confirmation wiring is still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - tests/test_note_reconciliation.py
+    - tests/test_owner_notes.py
+    - src/hfp_mcp/caller_context.py
+- item_id: REPORT-01
+  completed_scope:
+  - Durable transcripts and restart-safe pagination
+  - All-page private CLI export
+  - Basic attempt reports and native delivery
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: The 106-test owner/memory run covered transcript persistence/paging and existing owner operations.
+      Automated authorized finalized-transcript handoff and richer report assembly remain open.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_cli.py
+    - tests/test_transcripts.py
+    - src/hfp_mcp/phone_workflows.py
+- item_id: VOICE-01
+  completed_scope:
+  - Route-derived caller access facts and capability-gated tools
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing controller/voice note tests passed in the 97-test scoped run. Effective model/transcription/retention
+      facts and a number-versus-human explanation are still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/phone_controller.py
+    - tests/test_voice_notes.py
+- item_id: OFFICE-01
+  completed_scope:
+  - Dated notes and scoped date-range history lookup
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: Existing owner/history tests passed in the 106-test scoped run. The combined inbox/task/person
+      overview is not implemented.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/owner_lookup.py
+    - tests/test_owner_lookup.py
+- item_id: OFFICE-02
+  completed_scope:
+  - Caller-reported commitment extraction
+  - Due dates, evidence and deduplication
+  - Default workflow retry-hour rules
+  scope_note: Verified existing groundwork only; the remaining item and its new workflow/integration checks
+    are not marked complete.
+  evidence:
+  - command_or_procedure: Inspect the listed production paths and existing scoped regressions; use isolated
+      temporary fixtures for the stated case probes.
+    result: The 106-test owner/memory run covered commitment extraction and changed due dates. Contacts,
+      recipient-specific preferences/windows and external task/verified-completion state integration are
+      still missing.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; no product source changes or live operations.
+    references:
+    - src/hfp_mcp/call_memory.py
+    - tests/test_call_memory.py
+    - src/hfp_mcp/phone_workflows.py
+- item_id: OFFICE-03
+  completed_scope:
+  - Caller-aware integration registration and permission boundaries
+  scope_note: Existing extension infrastructure only; this does not establish a concrete receptionist/calendar/escalation
+    workflow.
+  evidence:
+  - command_or_procedure: Inspect register_caller_capability and existing caller/profile authorization
+      tests.
+    result: The registration and authorization boundary already exists. Planned concrete service adapters
+      and their workflow acceptance remain pending; no external booking or messaging was tested.
+    tested_revision: 1f42da6f6664661d9e8e22d40dc15ced83c07380; source inspection and existing regression
+      evidence only.
+    references:
+    - src/hfp_mcp/hermes_bridge.py
+    - docs/phone-routing.md
+    - tests/test_caller_context.py
+- item_id: INVEST-01
+  completed_scope:
+  - First-hello startup-buffer repair and basic historical incoming rehearsal
+  scope_note: Historical tested build only; current-build controlled latency comparison and live acceptance
+    are not completed by this record.
+  evidence:
+  - command_or_procedure: Read the recorded incoming first-hello rehearsal and preserve the existing startup-buffer
+      regression coverage.
+    result: The October 8 report records the operator confirming quick answering and response to the first
+      hello, with two call-specific timing traces. This is completed historical repair evidence, not a
+      new deployment or a controlled latency comparison.
+    tested_revision: Historical 2026-10-08 build identified in the cited report; not the current source/deployment.
+    references:
+    - docs/early-hello-fix-2026-10-08.md
+    - tests/test_startup_input.py

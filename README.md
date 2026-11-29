@@ -5,6 +5,124 @@ See [compatibility](docs/compatibility.md) and
 
 Turn your Hermes Agent into a virtual phone call assistant and office secretary using your paired mobile phone over Bluetooth HFP. Powered by Gemini Live for low-latency, bidirectional conversational voice (with classic STT/TTS fallback), Hermes Phone lets you and your callers interact with Hermes naturally over standard cellular phone calls.
 
+Incoming WhatsApp voice calls have also been verified over HFP on a Samsung Galaxy
+S26 Ultra. See [call-type verification](docs/compatibility.md#call-type-verification)
+for the tested setup and scope.
+
+The current Hermes target supports Gemini conversation, notes/history, native
+scheduling, and foreground `ask_hermes` actions while you stay on the call.
+Background tasks, classic voice, and agent follow-up decisions require exact
+run identity. An optional, tested [install/update patch](docs/maintenance.md#optional-hermes-run-identity-patch)
+supplies it on the supported Hermes revision; upstream adoption remains COMPAT-02.
+See [current feature availability](docs/compatibility.md#deferred-run-identity).
+
+## Install and manage Hermes Phone
+
+HFP configuration lives in `~/.config/hfp-mcp/`: `.env` holds credentials and
+runtime settings; `routing.yaml` holds caller routes and permissions.
+**Breaking clean-install requirement:** older installations must clear their HFP
+configuration and data with a full reset, then install and configure again.
+Moving files or using `--keep-config` cannot cross this boundary. There is no
+legacy fallback or automatic migration. Follow
+[the clean-install steps](docs/maintenance.md#clean-install-boundary).
+
+From a checkout of the newest version, run initial setup as your normal user:
+
+```bash
+python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
+```
+
+For an installation created after this boundary without the global command,
+bootstrap it with `python3 setup/cli.py update`. Installation/update creates
+`~/.local/bin/hfp-mcp`; add `~/.local/bin` to `PATH` if your shell does not already
+include it. Afterwards commands work from any directory without activating a
+virtual environment. Run the CLI without sudo; it requests administrator access
+only for host changes. Finish [phone, credential and caller-route setup](docs/install.md)
+after a fresh installation.
+
+To opt in to the bundled Hermes identity patch on an installation created after
+the clean-install boundary:
+
+```bash
+hfp-mcp update --patch-hermes --check
+hfp-mcp update --patch-hermes
+```
+
+For fresh combined setup, add `--patch-hermes` to the install command above.
+With no previous opt-in, omitting it leaves Hermes unpatched. After opting in,
+normal HFP updates remember the choice and maintain the patch. Foreground
+`ask_hermes` works without it; background/parallel tasks, classic voice and agent
+follow-up decisions need exact identity in the current integration. See
+[patch maintenance](docs/maintenance.md#optional-hermes-run-identity-patch)
+for configuration-preserving updates, revision guards and removal.
+
+| Command | Purpose |
+| --- | --- |
+| `hfp-mcp --version` | Show the selected installation's recorded commit |
+| `hfp-mcp status` | Readable installation, mode, audio, phone and work observations, with next actions; `--json` for automation |
+| `hfp-mcp doctor` | Detailed prerequisite checks; supports `--offline`, `--json` and `--hermes-home` |
+| `hfp-mcp enroll` | Open phone enrollment, then save the selected phone |
+| `hfp-mcp disable` | Stop HFP, pause owned phone work, restore normal Bluetooth audio and keep saved data |
+| `hfp-mcp enable` | Reclaim HFP and resume only unchanged, authorized future work paused by this CLI |
+| `hfp-mcp restart` | Restart an enabled daemon after configuration changes |
+| `hfp-mcp update` | Pull the current tracked Git branch and update the matched daemon/plugin pair |
+| `hfp-mcp reset --check` / `--apply` | Preview/apply destructive cleanup for a fresh installation |
+| `hfp-mcp uninstall --check` / `--apply` | Remove integration and owned host overrides; retain saved configuration/history |
+| `hfp-mcp uninstall --apply --purge` | Also delete saved HFP credentials, configuration and history |
+
+Updates follow the tracked source branch. Package metadata is generated
+automatically; there are no manual RC bumps or required release tags. Version
+and status output identify installed code even after the checkout moves forward.
+See [source and installation identity](docs/maintenance.md#branches-and-package-versions).
+
+Disable, enable, restart, install and update also support `--check`. Reset and
+uninstall preview by default; deletion requires `--apply`. Missed times are never
+run as catch-up calls. Changed, expired or uncertain work stays held for explicit
+review. Uninstall cancels future phone work permanently, even when history is
+retained; reinstalling does not revive it. Retained history and runtime/plugin
+stores must be cleared before fresh installation, including within the new
+installation generation.
+
+Updates follow the current branch's upstream, whether `main`, `development` or
+another tracked branch. Dirty, detached, untracked or diverged checkouts refuse
+source synchronization; nothing is force-reset or automatically stashed. Use
+`hfp-mcp update --no-pull` to install the selected checkout for local development,
+offline repair or source-archive installations. `update --check` does not fetch
+or change services.
+
+<a id="upgrading-an-old-installation-reset-and-reinstall"></a>
+
+### Reset for a fresh installation
+
+From the updated source checkout, preview and apply the full reset before
+installing. Do not use `--keep-config` for this breaking upgrade. The source
+dispatcher works even when the old global command is missing:
+
+```bash
+python3 setup/cli.py reset --check
+python3 setup/cli.py reset --apply
+python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --check
+python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"
+```
+
+Reset permanently deletes HFP credentials, routes, notes, call/transcript history,
+recorded phone sessions and scheduled work. It restores normal Bluetooth audio
+and keeps the recovery launcher so `hfp-mcp install` remains available after the
+daemon environment is removed. Unrelated Hermes data, provider settings, jobs,
+Bluetooth pairing and shared system packages remain. Unknown ownership, active
+or unresolved work and unsupported custom storage paths refuse cleanup.
+`hfp-mcp uninstall --apply --purge` is the alternative full-removal path. A default
+uninstall retains data and does not satisfy this clean-install requirement.
+
+After reset/install, configure the phone, Gemini key, binding credentials and
+caller routes again. With no caller route, incoming calls are not admitted.
+A reset clears the optional Hermes patch opt-in; add `--patch-hermes` to the
+fresh install commands if you want it. Operator backups are separate and are
+never restored automatically. Later updates from the new installation preserve
+configuration and data normally.
+A live service is not proof that calling or provider access works. See
+[maintenance](docs/maintenance.md) for recovery and ownership limits.
+
 ### What you can do
 - **Personal assistant:** Call Hermes to manage tasks and use your configured tools with normal approval safeguards. Calendar lookup and booking require an installed, authorized Hermes integration.
 - **Receptionist routes:** Admit known or guest callers with isolated memory and explicitly permitted tools. Message delivery and appointment booking require caller-aware integrations; a built-in message-taking tool and owner inbox remain planned.
@@ -12,7 +130,7 @@ Turn your Hermes Agent into a virtual phone call assistant and office secretary 
 
 **Start with [Installation](docs/install.md).** It covers Bluetooth pairing, the Hermes plugin, credentials, your first caller route and startup checks.
 
-Use [Configuration and operations](docs/phone-routing.md) for caller profiles, voice and approvals, and [Maintenance](docs/maintenance.md) for updates, backups and manual removal.
+Use [Configuration and operations](docs/phone-routing.md) for caller profiles, voice and approvals, and [Maintenance](docs/maintenance.md) for updates, backups and guarded removal.
 
 Use the single [routing example](setup/phone.example.yaml) for admin access and optional known-caller/guest routes. The [environment example](setup/hfp-mcp.env.example) keeps optional settings commented out with short explanations; enable only those you need.
 
@@ -91,7 +209,7 @@ Run on the Linux host to manage routing, health, and phone enrollment:
 - `hfp-mcp route validate` / `explain <number>`: Test phone number normalization and rule matching.
 - `hfp-mcp caller inspect` / `forget`: Review or clear stored notes for a given caller.
 - `hfp-mcp transcript list` / `show`: View or export retained call transcripts.
-- `hfp-mcp enroll`: Open a time-bounded Bluetooth pairing window to connect a new handset.
+- `hfp-mcp enroll`: Pair a handset on the Pi through the daemon's Bluetooth agent, save its MAC, and restart the daemon. See [pairing and replacing a phone](docs/install.md#pair-a-phone) for the phone-side steps.
 - `hfp-mcp-server --transport stdio`: Stdio proxy to the running daemon for local MCP clients.
 
 Calendar, booking, and custom business workflows are supplied by standard Hermes skills and integrations. Restricted callers only have access to tools that enforce caller ownership; see the [registration contract](docs/phone-routing.md#integrations).
@@ -99,8 +217,9 @@ Calendar, booking, and custom business workflows are supplied by standard Hermes
 ## Development
 
 See [TODO](TODO.md) and the [implementation backlog](docs/implementation-backlog.yaml)
-for implemented groundwork, remaining reliability/office features, and separate
-automated, deployment, and live acceptance evidence.
+for remaining reliability/office features and separate automated, deployment,
+and live acceptance work. Completed items and passed checks are kept in the
+[completion archive](docs/implementation-completed.yaml).
 
 The [classic voice expansion design](docs/classic-voice-expansion.md) analyzes
 reusing Hermes voice-model routing and streaming speech for headless phone calls.

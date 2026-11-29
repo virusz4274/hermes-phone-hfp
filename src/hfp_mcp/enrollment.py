@@ -122,23 +122,22 @@ def address_from_bluez_path(device_path: str) -> str:
 
 
 def set_phone_in_service_env(path: Path, address: str) -> None:
-    """Atomically set one exact phone while preserving all operator settings."""
+    """Set the canonical phone address and remove the unused default alias."""
     normalized = validate_mac(address)
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     output: list[str] = []
-    keys = {"HFP_PHONE_ADDRESS", "HFP_PHONE_DEFAULT_ADDRESS"}
-    replaced: set[str] = set()
+    key = "HFP_PHONE_ADDRESS"
+    replaced = False
     for line in lines:
         stripped = line.strip()
-        matched = next((key for key in keys if stripped.startswith(f"{key}=")), None)
-        if matched is not None:
-            if matched not in replaced:
-                output.append(f"{matched}={normalized}")
-                replaced.add(matched)
+        if stripped.startswith("HFP_PHONE_DEFAULT_ADDRESS="):
+            continue
+        if stripped.startswith(f"{key}="):
+            if not replaced:
+                output.append(f"{key}={normalized}")
+                replaced = True
             continue
         output.append(line)
-    missing = [key for key in sorted(keys) if key not in replaced]
-    if missing:
-        output.append("")
-        output.extend(f"{key}={normalized}" for key in missing)
+    if not replaced:
+        output.extend(("", f"{key}={normalized}"))
     _atomic_private_write(path, "\n".join(output).rstrip() + "\n")

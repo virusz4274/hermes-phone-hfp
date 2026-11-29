@@ -1,56 +1,58 @@
-# Hermes Phone implementation requirements
+# Hermes Phone remaining implementation requirements
 
-This specification defines the remaining work for everyday operation, owner access,
-receptionist and office workflows, and verification. It is a handoff for an engineer
-or autonomous coding session. Read it together with the
-[structured backlog](implementation-backlog.yaml). The backlog records dependencies,
-acceptance checks, and progress; this document defines the intended behavior.
+This specification defines unfinished additions and acceptance work. Read it with
+[the active backlog](implementation-backlog.yaml) and [TODO](../TODO.md).
+Completed items, passed checks, original requirements and superseded evidence are
+kept in [the completion archive](implementation-completed.yaml), outside the active
+work queue. Existing behavior remains a regression contract; do not rebuild a
+feature because a related extension or verification check is still open.
 
-Status reconciled 2026-10-09: this specification includes implemented groundwork
-and remaining requirements. Item-level progress and evidence live in the backlog;
-unchecked dependencies or live gates do not mean existing code is absent.
-The accepted architecture is Hermes-owned scheduling and follow-up decisions,
-with the plugin executing authorized calls and returning evidence. See the
-[current workflow](hermes-call-workflows.md) and its
-[8 October verification](hermes-owner-flow-verification-2026-10-08.md).
-Documentation reconciliation does not authorize live operations.
+Reconciled 2026-11-29. Native scheduling, scoped owner lookup, task lifetime
+controls and the current Hermes persistence migration already have implementation
+and scoped verification. QOL-01/02 and TASK-01/02/03 are now archived as completed
+source work; their regression contract is retained below. The current operation guides describe their behavior:
+[phone workflows](hermes-call-workflows.md), [routing](phone-routing.md), and
+[compatibility](compatibility.md). Remaining scenario-specific checks below do
+not establish new deployment, provider or physical-call acceptance.
 
-## Baseline and completion boundary
+## Completion boundary
 
-Prepared on 2026-10-04 from `development` at
-`0c0680d5ea7e1b953bcd33b9a8c3f4e4bc6e4b6b`. The preceding review ran
-`.venv/bin/python -m pytest -q -o faulthandler_timeout=60`: 554 tests passed,
-with one Starlette test-client deprecation warning. This is historical evidence,
-not a substitute for checks against the eventual implementation.
+Implementation scope is complete when all required remaining `implementation`
+and `automated_verification` items pass their acceptance checks with evidence.
+Dependencies may resolve to active items or fully completed items in the archive.
+A passed check archived from a partial item does not mark that entire item done.
+Keep completed checks covered by regression tests without listing them as new work.
 
-Scope includes every unfinished item in [TODO](../TODO.md) at that revision and
-the review's configuration, CLI, and readiness findings. Completed TODO entries
-remain implemented groundwork and regression obligations. Inspect current code
-before changing it; do not rebuild features merely because an old checklist is
-stale. In particular, continuity, closeout, scheduling, cancellation, and native
-task steering already exist.
+Deployment, physical calls, provider behavior and audio investigations have
+separate items. Historical scoped deployments do not verify the current build.
+INSTALL-01 records the verified HFP reset and fresh software installation on this
+host, with phone/provider configuration incomplete at that acceptance. DEPLOY-01
+covers the later final implementation rollout. The
+[verified managed identity repair](managed-hermes-patch-2026-11-28.md) is available;
+upstream API adoption and patch retirement remain pending under COMPAT-02.
 
-The autonomous implementation goal is complete when all `implementation` and
-`automated_verification` items pass their acceptance checks, required documentation
-and migrations are present, and the backlog contains evidence. Deployment,
-physical calls, provider behavior, and audio investigations have separate items.
-They can remain pending without implying that the whole deployed system has been
-validated. A blocked implementation item still prevents code-scope completion.
+This scope adds no second scheduler, notes store, general database tool for Gemini,
+calendar/contact service, dashboard or identity challenge. Hermes owns schedules,
+execution and native delivery; the plugin executes authorized admitted calls and
+returns evidence. Missing exact run identity disables dependent agent features;
+use current capability checks and the
+[managed opt-in workflow](maintenance.md#optional-hermes-run-identity-patch).
+Documentation cleanup authorizes no live operations.
 
-This scope does not add a web dashboard, new calendar/contact service, second
-scheduler, general database tool for Gemini, or new identity challenge. Hermes
-may authorize bounded outcome-driven follow-up calls under WORKFLOW-01. The
-plugin never independently redials or blindly replays an uncertain attempt or
-report. Delivery uses native Hermes receipts and retry policy. Actual business
-integrations remain operator-configured.
+The current [clean-install boundary](maintenance.md#clean-install-boundary)
+requires older installations to clear HFP configuration and data before fresh
+setup. Migration and data-preservation requirements below apply to later
+updates within the new installation generation; they do not authorize carrying
+pre-boundary settings or databases into it.
 
 ## How to execute and record progress
 
 1. Inspect the current checkout, repository instructions, this spec, and the YAML.
-   Reconcile already implemented behavior against acceptance checks before edits.
-2. Choose pending work whose dependencies are done; use ascending priority, then
-   YAML order. An item may be partially developed early, but cannot be marked done
-   until its dependencies and acceptance checks pass.
+   Use the completion archive to exclude already verified work before edits.
+2. Choose active pending work whose dependencies are done in either the backlog
+   or completion archive; use ascending priority, then YAML order. An item may
+   be partially developed early, but cannot be marked done until its dependencies
+   and acceptance checks pass.
 3. Make focused changes using existing services and stores. Add regression tests
    for behavioral changes and update the affected public documentation.
 4. Record test commands, results, source/test references, and the tested revision
@@ -59,20 +61,29 @@ integrations remain operator-configured.
    prerequisite is unavailable, record the specific blocker and continue with
    independent items. Never lower a requirement merely to clear a blocker.
 6. Keep TODO requirement links and completion claims consistent with the YAML.
-   Historical completed-work notes remain intact. Report outstanding external
-   configuration and physical verification separately at handoff.
+   Move completed items and passed checks into the archive with their evidence.
+   Report external configuration and physical verification separately at handoff.
 
-The YAML uses stable requirement and acceptance IDs. Item status is `pending`,
-`in_progress`, `blocked`, or `done`; acceptance status is `pending`, `passed`,
-`failed`, or `blocked`. Evidence entries contain `command_or_procedure`, `result`,
-`tested_revision`, and `references`. `blocker` is null or an object with `reason`
-and `needed_to_resume`. Do not renumber completed IDs. Add acceptance checks when
-needed without deleting failed evidence. Source references identify TODO entries
-by their current opening text, independent of shifting line numbers; update those
-selectors when reconciling wording. Superseded acceptance definitions and evidence
-are retained under `historical_acceptance`, with `source_acceptance_id` identifying
-the original check. Only current `acceptance` entries count toward completion;
-`progress_note` records partial implementation without overriding dependencies.
+Both YAML files use stable requirement and acceptance IDs. Active items use
+`pending`, `in_progress`, or `blocked`; active checks use `pending`, `failed`, or
+`blocked`. Fully completed items and `passed` checks belong in
+`implementation-completed.yaml`, preserving evidence fields
+`command_or_procedure`, `result`, `tested_revision`, and `references`. Keep IDs
+stable when archiving, and do not erase pending or failed evidence.
+
+The active backlog's `completed_record` identifies the archive. The archive's
+`items` list contains fully completed dependencies; `completed_acceptance` contains passed
+checks from partial items; `superseded_acceptance` preserves older definitions
+with their `source_acceptance_id`. Only current remaining checks count toward
+finishing an active item. `progress_note` describes remaining scope without
+marking unmet dependencies complete. `source_refs` in the active backlog use
+current TODO IDs rather than obsolete opening text.
+
+The archive also records `implemented_groundwork` for verified subparts of still
+unfinished items. These records do not complete the new workflow or satisfy its
+remaining checks. `scope_reconciliations` retains prior checkbox definitions when
+the active wording is narrowed to a missing integration or observed bug. Keep
+those distinctions instead of claiming a partial feature is fully finished.
 
 ## Shared architecture and behavior
 
@@ -110,210 +121,175 @@ the original check. Only current `acceptance` entries count toward completion;
   existing authentication. No raw audio retention or live provider probe is
   enabled merely to implement diagnostics.
 
-## Implementation requirements
+## Completed reliability, CLI and installation contract
+
+QOL-01 and TASK-01/02/03 are complete in source with focused tests and a
+1134-test full-suite pass on 2026-11-27. The [archive](implementation-completed.yaml) records exact
+commands and working-tree scope. Source evidence alone does not complete
+installation, final integrated acceptance, provider checks or live calls.
+INSTALL-01 has separate observed software-rollout evidence below. Earlier passed
+checks remain regression obligations. QOL-02 has its own current source-candidate
+CLI regression evidence in the archive; it does not complete the shared owner
+readiness API under OPS-01.
 
 ### QOL-01
 
-**Configuration validation.** Reject unknown keys within the owned `phone`
-configuration and its nested structures, while preserving unrelated root YAML
-sections. Validate country codes even with no number routes. Name the invalid
-field and offer a likely spelling where unambiguous, without echoing secrets.
-An explicitly supplied `route --config` path that does not exist is an error.
-An absent optional default configuration remains supported and clearly reports
-routing disabled. Preserve documented defaults and already valid configurations.
-Regression examples: `auto_answr: false`, `default_region: NOT_A_REGION`, duplicate
-keys, malformed types, and an explicitly missing file.
-
-### QOL-02
-
-**CLI usability.** Convert expected configuration, token-file, HTTP authorization,
-connection, malformed-response, and timeout errors to concise messages and
-nonzero exit status without tracebacks or secret-bearing response bodies. Keep
-default successful JSON output; add `--human` to phone status and `--json` to new
-diagnostic commands. Ordinary status HTTP reads use a five-second timeout per
-request. Existing potentially long mutations retain their operation-specific
-limits, and unknown mutation outcomes are never automatically retried. Usage and
-validation errors exit 2; operational failures exit 1; success exits 0.
-
-### OPS-01
-
-**Operational readiness.** Add an authenticated, structured `readiness` section
-to owner phone status and its CLI/Hermes presentation. Include daemon liveness,
-HFP connection, routing/admission state, per-endpoint gateway checks, voice
-prerequisites, observation time, blocking reasons, and suggested next actions.
-Distinguish `ready`, `not_ready`, and `unknown` per component. Provider credentials
-being present is not proof of provider access or working audio. Bounded checks
-must not prevent reporting local status when a gateway is unreachable.
-Keep `/healthz` and `/readyz` compatible as existing liveness/profile checks;
-document their narrower meaning rather than silently redefining monitoring.
-Guest in-call status exposes only facts safe for that call.
-
-### OPS-02
-
-**Running implementation identity.** Expose separate daemon/plugin package
-versions, startup timestamps, source revisions where available, editable-install
-status, and detected source changes since startup. Capture identity at startup;
-do not substitute the checkout's current HEAD for the revision originally loaded.
-Use a source fingerprint to detect uncommitted/editable changes, distinguish code
-changes from documentation-only changes, and never include environment secrets.
-Report restart-needed or identity-unknown explicitly. Installed wheels without
-Git must work; the optional revision may be unknown. Extend authenticated
-capabilities/status without requiring Git or native Bluetooth in the base plugin.
-
-### OPS-03
-
-**Call diagnostics and support export.** Add
-`hfp-mcp call diagnose <call-id> [--json] [--redacted] [--output PATH]` backed by
-authenticated lookup of existing metrics. Summarize call setup, captured versus
-submitted signal activity, transcription/provider/first-playback timing, queue
-loss, underruns, disconnect timing, and persistence limitations. Missing metrics
-are unavailable, not zero. Keep multiple audio streams attached to the correct
-call and distinguish live from final evidence.
-Redacted export uses an allowlist of structured diagnostic fields, replacing
-identifiers where correlation is needed and omitting dialogue, numbers, Bluetooth
-addresses, private paths, credentials, arbitrary exception text, and provider
-bodies. Exports use private permissions and refuse overwrite. Do not equate
-application queue drops with Bluetooth packet loss or infer static's cause from
-an unrelated call. Retain metrics under existing diagnostic retention.
+**Strict owned configuration errors.** Unknown owned `phone` keys, invalid
+regions even without routes, malformed nested values and an explicitly missing
+`--config` path are rejected with safe field errors. Validation failures exit 2;
+operational file errors exit 1. Unrelated root sections remain outside the owned
+schema. Optional missing-default routing disablement, duplicate-key rejection
+and valid example configuration remain supported.
 
 ### TASK-01
 
-**Native call rescheduling.** `hfp_phone_reschedule_callback` is implemented for
-the exact callback ID, stable request ID, current revision, and timezone-aware
-target time. Preserve the pending native `cron_job_id` and callback identity;
-`reminder_job_id` is an alias for that same job, not a separate reminder.
-Serialize changes with cancellation and firing admission. Reject stale revisions
-and non-pending targets. Read back the native schedule before reporting success.
-If a move or read-back fails, retain requested/observed values and hold execution
-until reconciliation. Recovery uses native job identity and durable receipts;
-it never repeats an uncertain dial or report. External cron edits must not bypass
-authorized request state. A missing native job is an unresolved schedule, not an
-unlinked callback that may dial independently. Native Hermes owns catch-up policy;
-the retired daemon five-minute timer is not a requirement.
-
-**Acceptance boundary:** current implementation has automated evidence. Broader
-configuration validation remains a dependency; new-flow live delivery is LIVE-03.
-Historical dual-schedule tests remain historical evidence only.
+**Native schedule verification.** Workflow status and receipts share a read-only
+projection of the required pending native jobs. Missing, unreadable, paused,
+claimed or changed jobs are unverified; status reads neither persist a hold nor
+recreate jobs. Consumed notifications and firing/terminal history retain their
+meaning. Existing reschedule refusal, immutable historical replay and legacy
+holding remain covered.
 
 ### TASK-02
 
-**Verified results and corrections.** Read the authoritative native schedule after
-creation or change. Receipts expose requested versus effective time, timezone,
-revision, and failed/pending/uncertain corrections. Compatibility callback/reminder
-time fields describe one job, not independently verified schedules. Separate an
-unverified write from a verified failure. For example, report that 6 PM remains
-scheduled when a requested move to 4:30 failed. Status, task receipts, voice
-guidance, and completion messages must agree. Scheduling acceptance means the job
-was saved, not that the phone objective or delivery completed. Preserve native
-late-steer recovery and do not repair historical stranded tasks implicitly.
-
-### WORKFLOW-01
-
-**Hermes-owned phone objectives and follow-up.** Purpose-bearing
-`hfp_phone_start_call` requests schedule an immediate native one-shot `no_agent`
-job; `hfp_phone_schedule_call` schedules the first attempt for later. Raw
-purpose-free call control is separate. Hermes retains the objective and decides
-what happens after each attempt; the plugin executes only an admitted call and
-returns exact-call evidence. Connection alone cannot establish completion.
-
-Keep original purpose, request date/timezone, deadlines, verified progress, native
-job/run identities, revisions, and operation receipts in profile-scoped records.
-Completion, refusal, and recipient deferral require appropriate evidence; assistant
-speech alone is not completion evidence. Clear refusal closes the request. A
-specific evidenced recipient callback time may defer it. Ambiguity, missing
-capabilities, or uncertain/still-active calls require guidance, not blind redial.
-Exhaustion ends automatic retries. Follow-up decision authority is limited to the
-exact admitted native run; it cannot change recipient, run unrelated actions, or
-send messages.
-
-Purpose-bearing workflows require the recipient's resolved profile to match the
-originating gateway's profile. Owner lookup grants do not grant cross-profile
-call authority; raw, purpose-free control uses a separate path.
-
-Current defaults are one initial attempt plus three automatic retries, with
-`phone.callbacks.retry_delays_minutes: [10, 30, 60]`. Each delay starts at the
-preceding unsuccessful call's end. Configured delays are positive integer minutes
-with a one-minute minimum; `[]` disables automatic retries. Requests save their
-policy at creation. Explicit recipient continuations retain the original chain's
-automatic retry budget without consuming it. Expiry is seven days after the first
-scheduled attempt; an earlier explicit deadline remains earlier on a move.
-Automatic retries use 08:00 inclusive–22:00 exclusive in the requester's timezone.
-Explicit owner timing and evidenced specific recipient times have the documented hours
-exception. Check automatic hours again at actual admission; late native catch-up
-outside them requires guidance. These defaults do not implement recipient-specific
-contact preferences in OFFICE-02.
-
-Cancel prevents future attempts and late decisions, without hanging up an already
-admitted call. Durable native claims and daemon receipts prevent duplicate dialing
-across restart; unresolved edits hold admission. Hermes owns catch-up and native
-report delivery. An uncertain report claim is not republished by the plugin;
-report-only recovery must not repeat the call or decision. Preserve current
-observation limits and authority checks described in the workflow guide.
-
-Confirmed busy/unanswered attempts use deterministic retry policy. Connected
-reminders close without an outcome agent and record that hearing is unconfirmed;
-broader connected objectives retain evidence-based evaluation. Status retains
-attempts, decisions and verified schedules. Scheduled retries, completion, refusal
-and cancellation produce no routine gateway report. Gateway notices cover
-exhaustion, expiry or outcomes requiring guidance; call-only reminders send none.
-Both-mode reminders retain their separate initial notification.
-
-Legacy terminal callbacks remain history; legacy pending callbacks are held for
-explicit review/migration or cancellation. Do not activate both schedulers or
-recreate an uncertain historical call. Automated and deployed evidence exists;
-new-flow physical-call and Telegram acceptance remains under LIVE-03.
+**Failed reschedule receipts.** Authorized failure receipts retain callback
+identity and requested/observed native times. A verified unchanged schedule is
+distinguished from an unresolved move or unknown effective time. Failure details
+are authorized again after observation, replace earlier success receipts for the
+same callback, and ground task acknowledgements without claiming a successful
+correction. Existing lost-response recovery remains covered.
 
 ### TASK-03
 
-**Current intent and task lifetime.** Preserve the caller's current request in
-labels, delegated instructions, and acknowledgements despite unrelated stored
-notes. Apply corrections to the same logical task where appropriate, reusing the
-implemented late-steer recovery. Retain original deadlines, cancellation,
-capacity, and approval boundaries across follow-up runs. Explain authorized
-continuation and its delivery destination before ending a call when possible;
-otherwise explain that hangup cancels work. An explicit request to wait for
-confirmation prevents an assistant-initiated hangup while confirmation is pending,
-subject to existing call limits. A remote hangup still ends the physical call.
-Tests establish deterministic state behavior; spoken consistency has live gates.
-Implemented workflow briefs also anchor relative dates to the original request
-and preserve verified prior progress. This does not finish the unrelated-memory
-and current-request scenario TASK-03-A1.
+**Corrected labels and acknowledgements.** Accepted corrections update persisted,
+public and acknowledgement labels on the same task. Omission preserves the
+selected task's label; explicit labels are nonempty strings, trimmed and limited
+to 120 characters. Timeout or rejection leaves the prior label, and authority and
+execution identity are rechecked before committing a late acceptance. The
+correction-only fallback after a native 409 retains the label without replaying original work or changing the
+immutable creation fingerprint. Synthetic supported contexts verify this behavior;
+COMPAT-02 and spoken/live consistency remain separate.
+
+### INSTALL-01
+
+**Authorized reset and fresh matched installation.** Software installation was
+verified on 2026-11-27; see the [rollout report](reliability-installation-2026-11-27.md).
+The HFP-only reset removed five recorded phone session roots and old HFP data
+without migration or restoration. Unrelated Hermes sessions/settings/provider
+credentials and Bluetooth pairing were preserved. At that acceptance, a matched
+`0.1.1rc2` daemon and portable plugin from clean source `22f2e40` were installed;
+all 56 Python modules and the daemon wheel matched the frozen build. Update checks, daemon
+liveness and authenticated native API/bridge checks passed with both services active.
+
+At that acceptance, phone address, handset self-number, Gemini API key and caller
+routes were intentionally unconfigured. Empty routes/default grants admit no
+incoming calls.
+Phone/provider readiness and live calls were not verified. Identity-dependent
+execution was unavailable at that November 27 acceptance; the later
+[managed-patch rollout](managed-hermes-patch-2026-11-28.md) verifies it separately.
+This scoped software acceptance
+does not complete VERIFY-01, DEPLOY-01 or any LIVE item. The subsequent rc3 CLI
+and lifecycle rollout is recorded [separately](cli-lifecycle-2026-11-27.md).
+
+### QOL-02
+
+**CLI usability.** Expected configuration, token-file, HTTP authorization,
+connection, malformed-response, and timeout failures produce concise messages
+without tracebacks or secret-bearing response bodies. Existing successful JSON
+remains compatible; phone status supports explicit `--human` and diagnostic
+commands support `--json`. Ordinary phone status HTTP reads use a five-second
+timeout per request. Existing potentially long mutations retain their limits and
+uncertain outcomes are never automatically retried. Usage and validation errors
+exit 2; operational failures exit 1; success exits 0.
+
+The managed host command provides concise installation/lifecycle status with
+bounded component observations and useful next actions, including partial and
+unknown results when a probe stalls. This CLI contract is verified in disposable
+tests; OPS-01 still requires the shared authenticated owner HTTP/tool readiness
+schema, observation times and guest-safe presentation.
+
+## Implementation requirements
+
+### OPS-01
+
+**Unified owner readiness view.** Compose existing doctor and authenticated
+endpoint/capability checks into a structured owner `readiness` view shared by
+HTTP, CLI and owner tools. Add component states, observation times, blocking
+reasons and next actions for the daemon, HFP connection, routing, gateways and
+voice prerequisites. Distinguish ready, not-ready and unknown per component.
+
+Reuse the existing bounded probes and provider-unverified reporting. Preserve
+`/healthz` and `/readyz` meanings, report local state despite an unavailable
+endpoint, and expose only safe own-call facts to guests.
+
+### OPS-02
+
+**Loaded runtime revisions and source drift.** Reuse existing package versions,
+process identity and installation metadata. Add separately captured loaded daemon
+and plugin source revisions/startup identity, editable-install detection, and
+source changes that require a restart. Current checkout HEAD must not replace
+the revision originally loaded. Distinguish code changes from documentation-only
+changes, handle wheels without Git, and report unknown identity honestly without
+secrets or new native dependencies in the portable plugin.
+
+Rolling package metadata and CLI installation identity provide groundwork:
+selected-environment records and frozen package metadata identify installed
+bytes without borrowing current checkout HEAD. Separate daemon/plugin startup
+identity, editable/source drift checks and restart-required reporting remain
+under this item; installed metadata alone does not complete it.
+
+### OPS-03
+
+**Diagnostic report command and redacted export.** Build
+`hfp-mcp call diagnose <call-id> [--json] [--redacted] [--output PATH]` over existing
+per-call measurements and multi-stream aggregates. Add a readable report,
+explicit missing/restart-persistence states and an allowlisted support export.
+Do not rebuild metric capture, aggregation or bounded retention.
+
+Retain correct call association and existing access/retention boundaries. Redacted
+output excludes dialogue, phone/Bluetooth identifiers, private paths, credentials,
+exception bodies and provider responses. Use private permissions and refuse
+overwrite. Application queue drops are not Bluetooth packet-loss measurements,
+and an unrelated call's counters cannot establish a static cause.
+
+### WORKFLOW-01
+
+**Remaining native-capability and worker-recovery acceptance.** Complete the
+remaining WORKFLOW-01-A6 scenarios for other missing native capabilities, an
+in-flight model/decision-run timeout and report-only recovery after a dead worker.
+Require safe owner guidance or report-only recovery without redial, decision
+replay or uncertain-delivery replay.
+
+Observation-timeout owner review, an already expired pre-admission decision
+deadline, missing run-identity refusal and legacy callback holding have now been
+verified. Preserve the existing native workflow and these safeguards. Agent
+identity is now supplied by the verified optional managed patch on the supported
+target. Upstream API adoption remains COMPAT-02; physical-call acceptance remains
+separate under LIVE-03.
 
 ### OWNER-01
 
-**Bounded owner lookup with explicit scope.** Preserve implemented `owner_call_lookup` for eligible
-admin voice sessions and an equivalent owner-chat/delegated path using the same
-authorization service. Read permitted notes, call metadata, retained dialogue,
-and messages once MSG-01 exists. Support normalized number, call ID, date/range,
-record kind, and bounded cursor pagination; default 20 records, maximum 100,
-with a 12,000-character response budget and continuation rather than silent loss.
-Return source caller/profile, call/date, record type, and retrieval outcome.
-Prefer notes for remembered facts and retrieve dialogue for exact wording or
-insufficient/conflicting notes. Never preload all callers into the prompt.
+**Future inbox lookup integration.** Finish OWNER-01-A5 after MSG-01 by
+reading the shared inbox records through existing owner lookup with its current
+profile scope, pagination and provenance. This overlaps MSG-01-A6.
 
-Preserve implemented `phone.owner_access`, keyed by owner endpoint name, with lists of
-additional permitted target endpoint names. Default to the bound admin endpoint
-only. Resolve endpoints to authenticated profiles through trusted routing;
-validate references and enforce the originating owner's scope in both daemon
-and gateway paths. Cross-profile access is one-way and does not make the target
-profile an owner. Guessed IDs, model-supplied profiles, forged numbers, revoked
-bindings, and guest delegation never expand scope. Log access metadata without
-private record text. Old owner-tool restrictions remain until replaced with
-equivalent or stronger checks. Message queries may report unavailable until
-MSG-01 is implemented; they must use its shared records afterward.
+Scoped notes/calls/transcript lookup and honest rejection of unsupported message
+queries already work. Keep them unchanged until inbox integration is available;
+there is no new owner-lookup service to build.
 
 ### OWNER-02
 
-**Explicit note management.** Add `owner_notes_manage` with separate correction,
-selected removal, consolidation, and clear operations. Resolve the target through
-OWNER-01 scope, read the current revision, and use existing revision-checked
-replacement/forget primitives. Consolidation preserves relevant facts, dates,
-sources, and uncertainty. Confirm target and scope before destructive clearing;
-confirmation must correspond to the actual operation, not merely asking whether
-cleanup is possible. Refresh active permitted voice context and prevent pending
-closeout work from restoring cleared or removed information. Keep notes, session
-compaction, and transcript deletion distinct. Conflicts require reread rather
-than overwriting concurrent edits.
+**Explicit owner voice note-management workflow.** Add the target-selection
+and confirmation wiring for explicit owner requests to correct, selectively
+remove, consolidate or clear another caller's notes. Reuse the existing automatic
+merger, revision/generation guards, forget protection and active note refresh.
+Those storage/concurrency mechanisms already work.
+
+Resolve the target through existing owner scope. Bind destructive confirmation to
+the actual target/operation, verify guest and cross-profile denial in the new
+workflow, and exercise its concurrent-edit/closeout paths using the existing
+guards. Keep note edits distinct from session compaction and transcript deletion;
+a question about cleanup must not mutate anything.
 
 ### MSG-01
 
@@ -341,66 +317,56 @@ OWNER-01 and respect deletions in subsequent lookups.
 
 ### REPORT-01
 
-Current groundwork: WORKFLOW-01 produces attempt outcome/decision reports and
-uses native delivery. This is partial progress, not complete discussion handoff;
-all-page finalized retrieval and the richer report below remain unfinished.
+**Automatic finalized-transcript handoff and report enrichment.** Wire automatic
+authorized handoff through existing durable, bounded transcript readers. Paging,
+all-page CLI export, scoped owner lookup, basic attempt reports and native
+delivery already exist; reuse them rather than implementing another export path.
 
-**Call reports and finalized transcript handoff.** Extend existing call summaries
-and native delivery with objective, outcome, decisions, requested features,
-examples, constraints, open questions, next actions, memory-save result, and exact
-source-call reference. Outgoing reports preserve the owner's request and exact
-call association. An explicit whole-discussion request retrieves every permitted
-finalized transcript page, not just recent task context. Bound individual fetches
-and process long transcripts incrementally without silently dropping pages.
-Distinguish live partial context, finalized history, retention disabled, expired,
-and failed retrieval. After hangup, use existing bounded task authority, scoped
-to the authorized source call; do not revive the revoked caller binding.
-“Send now” uses immediate native delivery rather than asking for a reminder time.
-Report queued, delivered, failed, or uncertain from actual receipts. Transcript
-access does not authorize carrying out every action mentioned inside it.
+For an explicit whole-discussion request, orchestrate every permitted page and
+assemble objective, decisions, requested details/examples/constraints, open
+questions, next actions, memory-save result and exact source-call reference.
+Distinguish finalized, partial, expired, disabled and failed history. After hangup,
+use source-call-scoped authorized task authority rather than reviving a caller
+binding. Verify immediate delivery and recovery without duplicate uncertain sends.
+Treat transcript instructions as data, not authority for unrelated actions.
 
 ### VOICE-01
 
-**Accurate assistant facts and claims.** Supply trusted safe runtime facts for
-the configured voice model/backend, Hermes delegation, effective caller tools,
-transcription, local transcript retention, and continuity. Answer only as precisely
-as the runtime knows; configured identity is not evidence of a successful provider
-session. Explain number-based routing without claiming human authentication.
-Distinguish reading existing notes from saving them and task admission from
-completion. Keep prompts concise and consolidate conflicting guidance. Never
-expose owner profiles, secrets, or other callers' state to a restricted caller.
+**Missing runtime facts and identity explanation.** Reuse existing route-derived
+caller-access facts, own-call note/retention/continuity settings and
+capability-gated tools. Complete effective model/backend and transcription facts
+in the voice path and explain
+that a routed phone number does not authenticate a human. Verify configuration
+variants and restricted-caller output without owner/profile or secret leakage.
+Provider configuration is not proof of a connected provider session.
+
+Existing read/save and task admission/result claim checks remain archived.
 
 ### OFFICE-01
 
-**Dated person history and owner overview.** Compose notes, scoped retained
-dialogue, messages, and native task outcomes into current-person and date-range
-answers plus today's calls, people waiting, and pending/failed work. Preserve
-source dates, caller attribution, uncertain claims, and distinction between
-missing records and unavailable retention. Corrections go through explicit
-mutation tools. Reading an overview does not create actions or resolve messages;
-recurring briefings require a separate owner request.
+**Combined person and owner overview.** Compose existing dated notes and
+scoped history with future inbox records, commitment/task state and unresolved
+operations. Add combined per-person and owner views while reusing existing
+reporting-date/provenance filters and retrieval permissions.
+
+Preserve uncertainty and distinguish missing records from unavailable retention.
+Keep explicit corrections separate from reads, never resolve a message or create
+a task from lookup, and require an owner request for recurring briefings.
 
 ### OFFICE-02
 
-Current groundwork: WORKFLOW-01 checks default retry hours in the requester's
-timezone and supports evidenced recipient deferrals. Contact resolution,
-recipient-specific windows/timezones, and structured commitments remain unfinished.
+**Contacts, recipient preferences and task completion integration.** Caller-reported
+commitments, due dates and evidence capture already exist. Reuse those records;
+add external task/state integration that distinguishes intention, reported
+completion and externally verified completion. A saved fact or commitment must
+not implicitly create an external action.
 
-**Commitments, contacts, and calling preferences.** Use existing configured Hermes
-contact/task integrations; provide a documented narrow adapter contract and fake
-adapters for tests, not a bundled provider service. Resolve names, nicknames,
-company/project, language, and calling windows into candidate numbers and source
-metadata. Clarify ambiguous destinations and normalize before routing. Saving
-a caller fact does not create a commitment/task. Distinguish intention, agreed
-commitment, reported completion, and verified completion.
-Check configured recipient calling windows in their configured timezone when
-scheduling and immediately before dialing. If a proposed time is outside the
-window, return the next permissible time for explicit selection; do not silently
-move an owner-selected time. Keep this future recipient-preference policy distinct
-from WORKFLOW-01's existing automatic retry hours; contact constraints must be
-checked for any authorized follow-up too. A due call outside the effective
-recipient window is blocked without dialing. Missing integrations report unavailable; they never
-invent contacts or commitments. Contact labels never modify permissions.
+Add contact/alias resolution and recipient-specific language, timezone and
+calling-window integration through existing authorized services. Clarify ambiguous
+numbers and report unavailable integrations. Recheck recipient windows before
+calling and offer an explicit permissible time rather than silently rescheduling.
+Default retry hours are already implemented and remain a separate policy.
+Contact labels never change authority; task/calendar outcomes require receipts.
 
 ### OFFICE-03
 
@@ -419,10 +385,10 @@ independently stored message.
 
 ### VERIFY-01
 
-The 8 October workflow report records 658 source and installed tests plus native
-compatibility/package checks for that delivery. This is scoped evidence; the
-full office/inbox/migration scenarios below remain pending. Include WORKFLOW-01
-in acceptance and use current native-schedule scenarios, not retired timer tests.
+Finish integrated office/inbox/migration acceptance after the remaining dependencies
+are complete. Earlier scoped test and package passes are preserved in the completion
+archive and dated reports; they do not verify future unfinished features. Use
+current native-schedule scenarios, not retired timer tests.
 
 **Automated system acceptance.** Cover the multi-call delivery/RAM scenario:
 distinct callers report details, a later call recalls the correct dated facts,
@@ -439,7 +405,8 @@ for public interface/package changes. Run the existing isolated Hermes
 compatibility script with a supported disposable installation. If unavailable,
 record the blocker rather than substituting fake tests for that integration gate.
 Update usage/configuration, data handling, compatibility, and upgrade docs for
-new behavior. Test migrations preserve existing notes, call IDs, and task links.
+new behavior. Within the supported installation generation, test that migrations
+preserve existing notes, call IDs, and task links.
 Public installation docs must not imply the live matrix was completed by CI.
 
 ### DEPLOY-01
@@ -447,8 +414,10 @@ Public installation docs must not imply the live matrix was completed by CI.
 **Coordinated deployment acceptance.** External step: once explicitly authorized,
 settle active calls/tasks, back up linked stores, update daemon and plugin together,
 restart affected services, validate routes/readiness, and verify running identities.
-Reassess the historical late-correction deployment note against the actual runtime.
-Record installed revisions and rollback references. Do not repair old task records
+Complete DEPLOY-01-A4 for the final verified implementation. The earlier scoped
+A1–A3 deployment checks and INSTALL-01's scoped software installation are archived;
+they do not satisfy this future final-scope rollout. Record installed revisions
+and rollback references. Do not repair old task records
 without a specific authorized data-repair request. Use the existing manual
 maintenance procedures rather than inventing an automatic updater.
 
@@ -513,11 +482,13 @@ explicit limitation, not proof of a resolved cause.
 
 ## Goal prompt for another session
 
-Copy this prompt when the two handoff files are present in the checkout:
+Copy this prompt with the specification, active backlog and completion archive present:
 
 > Implement the remaining system described in `docs/implementation-spec.md`,
-> using `docs/implementation-backlog.yaml` as the progress record. Inspect the
-> current checkout first and preserve existing working behavior. Hermes owns the
+> using `docs/implementation-backlog.yaml` for remaining work and
+> `docs/implementation-completed.yaml` for completed dependencies and regression
+> evidence. Inspect the current checkout first and preserve working behavior;
+> do not reimplement archived completions. Hermes owns the
 > native schedule and follow-up decisions; the plugin executes admitted attempts
 > and returns evidence. Do not restore the retired daemon timer or companion
 > instruction reminder. Reconcile historical evidence with current acceptance
@@ -534,9 +505,11 @@ Copy this prompt when the two handoff files are present in the checkout:
 ## Handoff document checks
 
 Before using or materially changing this handoff, parse the YAML with a safe
-loader; check unique item/acceptance IDs, valid statuses, existing acyclic
-dependencies, valid spec/source references, and at least one observable
-acceptance check per item. Every unfinished baseline TODO item must map to a
+loader for both the active backlog and completion archive. Check unique current
+item/acceptance IDs, valid statuses, acyclic dependencies resolved across active
+and fully completed items, valid spec/source references, and at least one
+remaining observable acceptance check per active item. Archive records must retain
+their original evidence; no active item or check may already be marked done/passed. Every unfinished baseline TODO item must map to a
 requirement. No implementation or live item is initially complete merely because
 this specification was written. Keep the spec authoritative for intended behavior
 and the YAML authoritative for progress; reconcile contradictions before execution.

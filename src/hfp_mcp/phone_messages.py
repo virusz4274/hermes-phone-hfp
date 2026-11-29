@@ -19,7 +19,16 @@ def schedule_confirmation(receipts):
     messages = []
     for receipt in receipts:
         if not receipt.get('verified'):
-            messages.append("I couldn't confirm the requested schedule. Please check its status before trying again.")
+            due, requested = receipt.get('callback_run_at'), receipt.get('requested_run_at')
+            if receipt.get('effective_verified') is True and type(due) in (int, float):
+                when = local_time(due, receipt.get('timezone') or 'UTC')
+                if type(requested) in (int, float) and requested != due:
+                    target = local_time(requested, receipt.get('timezone') or 'UTC')
+                    messages.append(f"I couldn't confirm changing the schedule to {target}. The verified schedule remains {when}.")
+                else:
+                    messages.append(f"I couldn't confirm the requested change. The verified schedule remains {when}.")
+            else:
+                messages.append("I couldn't confirm the requested schedule. Please check its status before trying again.")
             continue
         due = receipt.get('callback_run_at') or receipt.get('reminder_run_at') or receipt.get('requested_run_at')
         if not isinstance(due, (int, float)):

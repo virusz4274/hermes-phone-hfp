@@ -186,6 +186,7 @@ def test_http_phone_start_forwards_full_purpose(purpose):
 
 async def test_legacy_hermes_receives_owner_objectives_and_actual_failure():
     c = controller()
+    c.capabilities = {"readiness": {"run_identity": {"available": True}}}
     c.outbound_context = {"call_id": "call", "purpose": BRIEF}
     c.binding["caller_id"] = "arun"
     sent = []

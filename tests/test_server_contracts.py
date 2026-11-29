@@ -1,11 +1,23 @@
 import asyncio
+import socket
+import threading
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from hfp_mcp import server
 from hfp_mcp.audio.sco import AudioManager
 from hfp_mcp.contracts import RequestLedger
 from hfp_mcp.media import MediaLeaseManager
-from hfp_mcp.hfp.session import ATCommandError, ATCommandTimeout
+from hfp_mcp.bluez.profile import RFCOMMConnectionRegistry
+from hfp_mcp.hfp.session import (
+    ATCommandBroker,
+    ATCommandError,
+    ATCommandTimeout,
+    RFCOMMThread,
+)
+from hfp_mcp.hfp.protocol import ATResponse
 from hfp_mcp.settings import RuntimeConfig
 from hfp_mcp.state import CallDirection, CallState, ConnectionState, HFPState
 
@@ -201,7 +213,7 @@ async def test_place_call_reconciles_ambiguous_atd_timeout_without_redial(monkey
     commands = []
 
     class Broker:
-        async def execute(self, command, *, timeout):
+        async def execute(self, command, *, timeout, **_kwargs):
             commands.append((command, timeout))
 
             async def late_progress():
@@ -238,6 +250,156 @@ async def test_place_call_reconciles_ambiguous_atd_timeout_without_redial(monkey
     assert commands[0][1] == 1.0
     assert state.remote_number == "+14155552671"
     assert state.caller_role == "admin"
+
+
+@pytest.mark.parametrize("api", ["place_call", "dial_and_wait"])
+async def test_dial_wait_cannot_succeed_for_a_replacement_call(monkeypatch, api):
+    state = HFPState()
+    state.connection_state = ConnectionState.CONNECTED
+    commands = []
+
+    class Broker:
+        async def execute(self, command, **_kwargs):
+            commands.append(command)
+
+            async def replace_call():
+                await asyncio.sleep(0)
+                state.set_call_state(CallState.IDLE)
+                state.set_call_state(CallState.INCOMING)
+                state.set_call_state(CallState.ACTIVE)
+
+            asyncio.create_task(replace_call())
+
+    monkeypatch.setattr(server, "_state", state)
+    monkeypatch.setattr(server, "_runtime_config", None)
+    monkeypatch.setattr(server, "_call_control_locks", {})
+    monkeypatch.setattr(server, "_request_ledger", None)
+    monkeypatch.setattr(server, "get_at_command_broker", lambda _state: Broker())
+
+    if api == "place_call":
+        result = await server.place_call("+14155552671", "replaced-call", timeout_seconds=0.04)
+    else:
+        result = await server.dial_and_wait("+14155552671", timeout_seconds=0.04)
+
+    assert result["ok"] is False
+    assert state.call_state == CallState.ACTIVE
+    assert state.call_direction == CallDirection.INCOMING
+    assert commands == ["ATD+14155552671;\r"]
+
+
+@pytest.mark.parametrize("action", ["end_call", "answer_call", "dial"])
+@pytest.mark.parametrize("replacement_direction", [CallDirection.INCOMING, CallDirection.OUTGOING])
+async def test_call_command_rechecks_target_after_waiting_for_at_broker(monkeypatch, action, replacement_direction):
+    state = HFPState()
+    state.connection_state = ConnectionState.CONNECTED
+    state._at_cmd_queue = asyncio.Queue()
+    if action != "dial":
+        state.set_call_state(CallState.INCOMING if action == "answer_call" else CallState.ACTIVE)
+    target = state.call_id
+    broker = ATCommandBroker(state)
+    monkeypatch.setattr(server, "_state", state)
+    monkeypatch.setattr(server, "_runtime_config", None)
+    monkeypatch.setattr(server, "_call_control_locks", {})
+    monkeypatch.setattr(server, "_request_ledger", None)
+    monkeypatch.setattr(server, "_answered_call_token", None)
+    monkeypatch.setattr(server, "get_at_command_broker", lambda _state: broker)
+
+    # A read-only AT transaction can hold the broker without owning the
+    # separate call-control lock. The call changes while the action queues.
+    query = asyncio.create_task(broker.execute("AT+CLCC\r"))
+    assert await state._at_cmd_queue.get() == b"AT+CLCC\r"
+    if action == "end_call":
+        operation = server.end_call(target, "end-old-call", wait=False)
+    elif action == "answer_call":
+        operation = server.answer_call(target, "answer-old-call")
+    else:
+        operation = server.dial("+14155552671")
+    task = asyncio.create_task(operation)
+    await asyncio.sleep(0)
+    state.set_call_state(CallState.IDLE)
+    replacement_state = CallState.INCOMING if replacement_direction == CallDirection.INCOMING else CallState.DIALING
+    state.set_call_state(replacement_state)
+    state.set_remote_identity("+14155552672", source="clcc", direction=replacement_direction)
+    replacement = state.call_id
+    broker.handle_event(ATResponse(True))
+    await query
+    commands = []
+
+    async def respond():
+        while True:
+            command = await state._at_cmd_queue.get()
+            commands.append(command)
+            broker.handle_event(ATResponse(True))
+
+    responder = asyncio.create_task(respond())
+    try:
+        result = await asyncio.wait_for(task, 1)
+    finally:
+        responder.cancel()
+        await asyncio.gather(responder, return_exceptions=True)
+
+    assert result["ok"] is False
+    assert commands == []
+    assert state.call_id == replacement
+    assert state.call_state == replacement_state
+    assert state.remote_number == "+14155552672"
+
+
+async def test_end_call_cannot_hang_up_replacement_while_waiting_for_control_lock(monkeypatch):
+    state = HFPState()
+    state.connection_state = ConnectionState.CONNECTED
+    state.set_call_state(CallState.ACTIVE)
+    target = state.call_id
+    commands = []
+
+    class Broker:
+        async def execute(self, command, **_kwargs):
+            commands.append(command)
+
+    locks = {}
+    monkeypatch.setattr(server, "_state", state)
+    monkeypatch.setattr(server, "_call_control_locks", locks)
+    monkeypatch.setattr(server, "_request_ledger", None)
+    monkeypatch.setattr(server, "get_at_command_broker", lambda _state: Broker())
+    lock = server._loop_lock(locks)
+    await lock.acquire()
+    task = asyncio.create_task(server.end_call(target, "queued-old-end", wait=False))
+    await asyncio.sleep(0)
+    state.set_call_state(CallState.IDLE)
+    state.set_call_state(CallState.ACTIVE)
+    replacement = state.call_id
+    lock.release()
+    result = await asyncio.wait_for(task, 1)
+
+    assert result["ok"] is False
+    assert commands == []
+    assert state.call_id == replacement
+    assert state.call_state == CallState.ACTIVE
+
+
+async def test_queued_hangup_allows_same_call_to_become_active(monkeypatch):
+    state = HFPState()
+    state.connection_state = ConnectionState.CONNECTED
+    state.set_call_state(CallState.DIALING)
+    call_id = state.call_id
+    state._at_cmd_queue = asyncio.Queue()
+    broker = ATCommandBroker(state)
+    monkeypatch.setattr(server, "_state", state)
+    monkeypatch.setattr(server, "_call_control_locks", {})
+    monkeypatch.setattr(server, "get_at_command_broker", lambda _state: broker)
+    query = asyncio.create_task(broker.execute("AT+CLCC\r"))
+    assert await state._at_cmd_queue.get() == b"AT+CLCC\r"
+    task = asyncio.create_task(server.hangup())
+    await asyncio.sleep(0)
+    state.set_call_state(CallState.ACTIVE)
+    broker.handle_event(ATResponse(True))
+    await query
+    assert await asyncio.wait_for(state._at_cmd_queue.get(), 1) == b"AT+CHUP\r"
+    broker.handle_event(ATResponse(True))
+    result = await asyncio.wait_for(task, 1)
+    assert result["ok"] is True
+    assert state.call_id == call_id
+    assert state.call_state == CallState.ENDING
 
 
 async def test_explicit_atd_error_clears_pending_identity(monkeypatch):
@@ -325,7 +487,7 @@ async def test_hangup_terminal_ok_cannot_recreate_call_ended_by_urc(monkeypatch)
     call_generation = state.call_generation
 
     class Broker:
-        async def execute(self, _command):
+        async def execute(self, _command, **_kwargs):
             state.set_call_state(CallState.IDLE)
 
     monkeypatch.setattr(server, "_state", state)
@@ -349,7 +511,7 @@ async def test_concurrent_answer_sends_only_one_ata(monkeypatch):
     commands = []
 
     class Broker:
-        async def execute(self, command):
+        async def execute(self, command, **_kwargs):
             commands.append(command)
             entered.set()
             await release.wait()
@@ -405,6 +567,181 @@ async def test_connect_timeout_resets_state_and_allows_retry(monkeypatch):
     assert second["ok"] is False and second["retryable"] is True
     assert state.connection_state == ConnectionState.DISCONNECTED
     assert calls.count(("connect", address)) == 2
+    assert ("disconnect", address) not in calls
+
+
+async def test_connect_timeout_closes_only_its_accepted_rfcomm_socket(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    attempt_generation = state.set_connecting(address)
+    registry = RFCOMMConnectionRegistry()
+    closed = []
+    disconnected = []
+
+    def close_connection(target, *, expected_socket):
+        closed.append((target, expected_socket))
+        return registry.close(target, expected_socket=expected_socket)
+
+    owned, peer = socket.socketpair()
+    try:
+        generation = state.set_connected(address, owned)
+        assert generation > attempt_generation
+        assert registry.claim(address, owned)
+        loop = asyncio.get_running_loop()
+        events, commands = asyncio.Queue(), asyncio.Queue()
+        broker = ATCommandBroker(state, command_queue=commands)
+        context = server.RFCOMMConnectionContext(
+            address, generation, owned, loop, events, commands, broker,
+        )
+        thread = RFCOMMThread(
+            state, owned, generation=generation, loop=loop,
+            event_queue=events, command_queue=commands,
+        )
+        monkeypatch.setattr(server, "_state", state)
+        monkeypatch.setattr(server, "_connection_context", context)
+        monkeypatch.setattr(server, "_rfcomm_threads", {generation: thread})
+        monkeypatch.setattr(server, "_rfcomm_thread", thread)
+        monkeypatch.setattr(server, "_dispatcher_tasks", {})
+        monkeypatch.setattr(server, "_dispatcher_task", None)
+        monkeypatch.setattr(server, "_session_tasks", {})
+        monkeypatch.setattr(server, "_at_broker", broker)
+        monkeypatch.setattr(
+            server, "_profile_ref", SimpleNamespace(close_connection=close_connection),
+        )
+        monkeypatch.setattr(
+            server, "_manager",
+            SimpleNamespace(disconnect_device=lambda target: disconnected.append(target)),
+        )
+
+        await server._recover_timed_out_connection(address)
+
+        assert state.connection_state == ConnectionState.DISCONNECTED
+        assert server._connection_context is None
+        assert server._rfcomm_threads == {}
+        assert owned.fileno() == -1
+        assert registry.active_addresses() == ()
+        assert closed == [(address, owned)]
+        assert disconnected == []
+    finally:
+        registry.close_all()
+        owned.close()
+        peer.close()
+
+
+async def test_connect_ready_at_timeout_boundary_preserves_active_call(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    calls = []
+    owned, peer = socket.socketpair()
+    try:
+        def connect_device(target):
+            calls.append(("connect", target))
+            state.set_connected(target, owned)
+
+        async def complete_at_timeout(_predicate, timeout_seconds, interval=0.25):
+            stale_status = state.snapshot()
+            state.set_handshake_complete(state.connection_generation)
+            state.set_call_state(CallState.ACTIVE)
+            return {
+                "ok": False,
+                "error": f"Timed out after {timeout_seconds:g}s",
+                "status": stale_status,
+            }
+
+        monkeypatch.setattr(server, "_state", state)
+        monkeypatch.setattr(server, "_runtime_config", RuntimeConfig(device_address=address))
+        monkeypatch.setattr(server, "_connection_control_locks", {})
+        monkeypatch.setattr(server, "_connection_context", None)
+        monkeypatch.setattr(server, "_profile_ref", None)
+        monkeypatch.setattr(server, "_wait_for_status", complete_at_timeout)
+        monkeypatch.setattr(
+            server, "_manager", SimpleNamespace(
+                connect_device=connect_device,
+                disconnect_device=lambda target: calls.append(("disconnect", target)),
+            ),
+        )
+
+        result = await server.connect_and_wait(address, 1.0)
+
+        assert result["ok"] is True
+        assert state.connection_state == ConnectionState.CONNECTED
+        assert state.call_state == CallState.ACTIVE
+        assert state.call_id is not None
+        assert owned.fileno() >= 0
+        assert calls == [("connect", address)]
+    finally:
+        owned.close()
+        peer.close()
+
+
+async def test_connect_timeout_cannot_disconnect_queued_replacement(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    state.set_connecting(address)
+    accepted = asyncio.Event()
+    ready_for_disconnect = threading.Event()
+    disconnected = []
+    replacement, peer = socket.socketpair()
+    try:
+        def accept_replacement():
+            generation = state.set_connected(address, replacement)
+            state.set_handshake_complete(generation)
+            state.set_call_state(CallState.ACTIVE)
+            ready_for_disconnect.set()
+            accepted.set()
+
+        def disconnect_device(target):
+            # A device-wide cleanup acts on whichever generation now owns HFP.
+            if ready_for_disconnect.wait(2):
+                disconnected.append(target)
+                replacement.close()
+                state.set_disconnected(state.connection_generation)
+
+        monkeypatch.setattr(server, "_state", state)
+        monkeypatch.setattr(server, "_connection_context", None)
+        monkeypatch.setattr(server, "_profile_ref", None)
+        monkeypatch.setattr(
+            server, "_manager", SimpleNamespace(disconnect_device=disconnect_device),
+        )
+        asyncio.get_running_loop().call_soon(accept_replacement)
+
+        await server._recover_timed_out_connection(address)
+        await asyncio.wait_for(accepted.wait(), 1)
+
+        assert state.connection_state == ConnectionState.CONNECTED
+        assert state.call_state == CallState.ACTIVE
+        assert replacement.fileno() >= 0
+        assert disconnected == []
+    finally:
+        replacement.close()
+        peer.close()
+
+
+async def test_explicit_phone_disconnect_still_disconnects_bluez_profile(monkeypatch):
+    address = "AA:BB:CC:DD:EE:FF"
+    state = HFPState()
+    state.connected_address = address
+    state.connection_state = ConnectionState.CONNECTED
+    calls = []
+
+    async def cleanup_audio():
+        calls.append(("audio_cleanup", None))
+
+    monkeypatch.setattr(server, "_state", state)
+    monkeypatch.setattr(server, "_connection_context", None)
+    monkeypatch.setattr(server, "_connection_control_locks", {})
+    monkeypatch.setattr(server, "_cleanup_all_audio_sessions", cleanup_audio)
+    monkeypatch.setattr(
+        server, "_manager", SimpleNamespace(
+            disconnect_device=lambda target: calls.append(("disconnect", target)),
+        ),
+    )
+
+    result = await server.disconnect_phone()
+
+    assert result == {"ok": True}
+    assert calls == [("disconnect", address), ("audio_cleanup", None)]
+    assert state.connection_state == ConnectionState.DISCONNECTED
 
 
 async def test_hfp_handshake_wins_over_incomplete_bluez_connect_reply(monkeypatch):

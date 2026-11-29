@@ -11,6 +11,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from .config import AT_DIAL_TIMEOUT_SECONDS
+from .config_paths import environment_path, routing_path
 from .contracts import normalize_phone_number, validate_mac
 from .security import is_loopback_host, xdg_runtime_path, xdg_state_path
 
@@ -41,9 +42,23 @@ def _bracket_ipv6_host(value: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
-    if not path.exists():
+def _region(value: Any, field: str = "default_region") -> str:
+    from phonenumbers import SUPPORTED_REGIONS
+
+    if not isinstance(value, str) or value.strip().upper() not in SUPPORTED_REGIONS:
+        raise ValueError(f"{field} must be a supported two-letter country region")
+    return value.strip().upper()
+
+
+def _load_yaml(path: Path, *, required: bool = False) -> dict[str, Any]:
+    try:
+        content = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if required:
+            raise ValueError(f"configuration file does not exist: {path}") from None
         return {}
+    except UnicodeError:
+        raise ValueError("configuration file must contain UTF-8 text") from None
     try:
         import yaml
     except ImportError as exc:
@@ -56,13 +71,22 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         result = {}
         for key_node, value_node in node.value:
             key = loader.construct_object(key_node, deep=deep)
-            if key in result:
+            try:
+                duplicate = key in result
+            except TypeError:
+                raise ValueError(f"invalid configuration key at line {key_node.start_mark.line + 1}") from None
+            if duplicate:
                 raise ValueError(f"duplicate configuration key at line {key_node.start_mark.line + 1}")
             result[key] = loader.construct_object(value_node, deep=deep)
         return result
 
     UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
-    payload = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueLoader)
+    try:
+        payload = yaml.load(content, Loader=UniqueLoader)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise ValueError(f"invalid configuration YAML{location}") from None
     if payload is None:
         return {}
     if not isinstance(payload, dict):
@@ -96,7 +120,7 @@ def _load_service_environment(path: Path) -> dict[str, str]:
 
 def service_environment() -> dict[str, str]:
     """Shared CLI/daemon lookup; process variables take precedence."""
-    path = Path(os.getenv("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")).expanduser()
+    path = environment_path()
     return {**_load_service_environment(path), **os.environ}
 
 
@@ -144,15 +168,18 @@ class RuntimeConfig:
             environ is None if include_service_env is None else include_service_env
         )
         if should_load_service_env:
-            env_path = Path(
-                process_env.get("HFP_MCP_ENV_FILE", "~/.config/hfp-mcp.env")
-            ).expanduser()
+            env_path = environment_path(process_env)
             env = {**_load_service_environment(env_path), **process_env}
         else:
             # Explicit mappings are hermetic for tests and embedded callers.
             env = process_env
-        config_path = Path(env.get("HFP_MCP_CONFIG", "~/.config/hfp-mcp/config.yaml")).expanduser()
+        config_path = routing_path(env)
         data = _load_yaml(config_path)
+        phone = data.get("phone")
+        if phone is None:
+            phone = {}
+        elif not isinstance(phone, dict):
+            raise ValueError("phone must be a mapping or null")
         server = data.get("server", {}) if isinstance(data.get("server", {}), dict) else {}
         bluetooth = data.get("bluetooth", {}) if isinstance(data.get("bluetooth", {}), dict) else {}
         privacy = data.get("privacy", {}) if isinstance(data.get("privacy", {}), dict) else {}
@@ -184,7 +211,7 @@ class RuntimeConfig:
             "allowed_origins": _csv(env.get("HFP_MCP_ALLOWED_ORIGINS", server.get("allowed_origins"))),
             "adapter_address": env.get("HFP_ADAPTER_ADDRESS", bluetooth.get("adapter_address")),
             "device_address": env.get("HFP_PHONE_ADDRESS", bluetooth.get("device_address")),
-            "default_region": (data.get("phone") or {}).get("default_region", env.get("HFP_DEFAULT_REGION", bluetooth.get("default_region", "IN"))),
+            "default_region": phone.get("default_region", env.get("HFP_DEFAULT_REGION", bluetooth.get("default_region", "IN"))),
             "self_number": env.get(
                 "HFP_PHONE_SELF_NUMBER", bluetooth.get("self_number")
             ),
@@ -226,6 +253,7 @@ class RuntimeConfig:
             values["tls_key"] = None
         if overrides:
             values.update({key: value for key, value in overrides.items() if value is not None})
+        values["default_region"] = _region(values["default_region"])
         result = cls(**values)
         result.validate()
         return result

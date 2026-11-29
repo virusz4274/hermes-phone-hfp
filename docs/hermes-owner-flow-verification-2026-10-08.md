@@ -93,7 +93,8 @@ calendar booking, or successful automatic follow-up until observed live.
 
 The accepted plan now records TASK-01/02 against the single native schedule and
 adds WORKFLOW-01. Superseded dual-schedule acceptance definitions/evidence remain
-under `historical_acceptance` in the backlog; they do not count toward changed
+in the [completion archive](implementation-completed.yaml), under
+`superseded_acceptance`; they do not count toward changed
 native-workflow requirements. Partial reports/calling-hour support does not
 complete REPORT-01 or OFFICE-02. New-flow live acceptance remains pending.
 
