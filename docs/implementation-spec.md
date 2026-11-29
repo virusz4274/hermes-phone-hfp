@@ -333,8 +333,9 @@ Treat transcript instructions as data, not authority for unrelated actions.
 ### VOICE-01
 
 **Missing runtime facts and identity explanation.** Reuse existing route-derived
-caller-access facts and capability-gated tools. Supply missing effective
-model/backend, transcription and retention facts to the voice path and explain
+caller-access facts, own-call note/retention/continuity settings and
+capability-gated tools. Complete effective model/backend and transcription facts
+in the voice path and explain
 that a routed phone number does not authenticate a human. Verify configuration
 variants and restricted-caller output without owner/profile or secret leakage.
 Provider configuration is not proof of a connected provider session.

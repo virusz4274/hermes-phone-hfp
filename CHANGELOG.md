@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Explain admin caller-history lookup with practical examples, and distinguish
+  concise caller notes from retained conversation text. Supply current-call
+  note permissions, automatic-save status and storage settings to voice context.
+  Tighten automatic-note guidance to preserve substantive call reasons while
+  excluding capability Q&A and condensing repeated requests.
+- Keep call-summary reads free of workflow cleanup, avoiding a failure when
+  workflow execution records exist; explicit pruning still owns retention.
 - **Breaking:** require a full HFP reset/purge and clean installation for older
   installations. The updater rejects old installation records, including with
   `--keep-config`, and fresh setup refuses retained HFP configuration/state.

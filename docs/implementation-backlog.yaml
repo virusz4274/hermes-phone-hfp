@@ -443,8 +443,8 @@ items:
       - "src/hfp_mcp/server.py"
       - "src/hfp_mcp/hermes_bridge.py"
     requirements:
-    - Supply missing effective model/backend, transcription and retention facts, and explain the distinction
-      between routed phone number and human authentication.
+    - Complete effective model/backend and transcription facts alongside the existing own-call note,
+      retention and continuity settings; explain routed phone number versus human authentication.
     - Reuse existing route-derived caller-access facts, capability-gated tools and receipt-grounded claims;
       verify the new facts across allowed configurations.
     acceptance:
@@ -464,9 +464,14 @@ items:
       evidence: []
     implementation_refs:
       - "docs/demo-readiness-2026-10-07.md"
+      - "src/hfp_mcp/phone_controller.py"
+      - "tests/test_phone_controller.py"
+      - "tests/test_voice_notes.py"
     blocker: null
-    progress_note: Only runtime/caller-capability facts remain. Earlier read/save and admission/result claim
-      checks are archived.
+    progress_note: Own-call note permissions, automatic-save status, continuity and full-transcript settings
+      are supplied to voice context with source tests. Effective model/backend, transcription and
+      number-versus-human identity explanations and their combined acceptance remain. Earlier read/save
+      and admission/result claim checks are archived; this does not claim live model acceptance.
   - id: OFFICE-02
     title: Contacts, recipient preferences and task completion integration
     kind: implementation

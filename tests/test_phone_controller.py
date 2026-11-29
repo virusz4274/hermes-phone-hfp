@@ -162,6 +162,84 @@ def test_voice_context_derives_access_from_route_not_caller_notes(admin):
     assert "Caller said they own this device" in context
 
 
+@pytest.mark.parametrize("persistent,tools,automatic", [
+    (True, ["hfp_caller_read", "hfp_caller_update"], "pending"),
+    (True, ["hfp_caller_read"], "read_only"),
+    (False, ["hfp_caller_read", "hfp_caller_update"], "disabled"),
+])
+def test_memory_settings_follow_binding_and_write_policy(persistent, tools, automatic):
+    data = routing_data()
+    data["policies"]["owner"] = {"tools": tools}
+    c = renewal_controller(None)
+    c.config = RoutingConfig.parse(data)
+    c.route = c.config.resolve("+919876543210")[0]
+    c.binding = {"persistent": persistent}
+    c.memory_capture = SimpleNamespace(task=SimpleNamespace(done=lambda: False), data={
+        "call_id": "call-1", "capture_complete": True,
+        "result": {"call_id": "call-1", "status": "pending"},
+        "receipt": {"token": "private-closeout-credential"},
+    })
+    settings = c.memory_settings()
+    assert settings["caller_notes_enabled"] is persistent
+    assert settings["caller_notes_read_allowed"] is True
+    assert settings["caller_notes_update_allowed"] is (automatic == "pending")
+    assert settings["automatic_note_save"] == automatic
+    assert settings["note_capture_active"] is (automatic == "pending")
+    assert settings["conversation_dialogue"] == "disabled"
+    assert settings["full_transcript_retention_enabled"] is False
+    context = c.voice_context()
+    assert json.dumps(settings) in context
+    assert "private-closeout-credential" not in context
+    assert ("Caller note updates are permitted" in context) is (automatic == "pending")
+
+
+@pytest.mark.parametrize("full_transcripts,dialogue_persistent,expected", [
+    (False, True, "retained"), (True, True, "retained"),
+    (False, False, "not_resumed_across_calls"), (True, False, "not_resumed_across_calls"),
+])
+def test_memory_settings_distinguish_dialogue_and_transcript_retention(full_transcripts, dialogue_persistent, expected):
+    c = renewal_controller(None)
+    c.route = c.config.resolve("+919876543210")[0]
+    c.binding = {"persistent": dialogue_persistent}
+    c.full_transcripts = full_transcripts
+    c.conversation = SimpleNamespace(conversation={"persistent": dialogue_persistent}, storage_error=None)
+    settings = c.memory_settings()
+    assert settings["conversation_dialogue"] == expected
+    assert settings["full_transcript_retention_enabled"] is full_transcripts
+    assert settings["transcript_storage_error"] is False
+    c.conversation.storage_error = "dialogue queue full"
+    assert c.memory_settings()["transcript_storage_error"] is True
+
+
+def test_memory_settings_report_current_capture_failure_without_reusing_last_call():
+    c = renewal_controller(None)
+    c.route = c.config.resolve("+919876543210")[0]
+    c.binding = {"persistent": True}
+    c.status["memory_save"] = {"call_id": "previous-call", "status": "saved"}
+    assert c.memory_settings()["automatic_note_save"] == "unavailable"
+    c.status["memory_save"] = {"call_id": "call-1", "status": "failed"}
+    settings = c.memory_settings()
+    assert settings["automatic_note_save"] == "failed"
+    assert settings["note_capture_active"] is False
+    assert settings["note_capture_complete_so_far"] is None
+    c.memory_capture = SimpleNamespace(task=SimpleNamespace(done=lambda: False),
+                                      data={"call_id": "call-1", "capture_complete": False,
+                                            "result": {"call_id": "call-1", "status": "pending"}})
+    assert c.memory_settings()["note_capture_complete_so_far"] is False
+    assert c.memory_settings()["automatic_note_save"] == "failed"
+    assert c.memory_settings()["note_capture_active"] is False
+
+
+def test_memory_settings_do_not_claim_capture_after_its_worker_stops():
+    c = renewal_controller(None)
+    c.route = c.config.resolve("+919876543210")[0]
+    c.binding = {"persistent": True}
+    c.memory_capture = SimpleNamespace(task=SimpleNamespace(done=lambda: True), data={
+        "call_id": "call-1", "capture_complete": True,
+        "result": {"call_id": "call-1", "status": "pending"}})
+    assert c.memory_settings()["note_capture_active"] is False
+
+
 async def test_remote_hangup_audio_close_race_is_not_a_session_failure():
     state = {"call": {"id": "call-1", "state": "active"}}
 

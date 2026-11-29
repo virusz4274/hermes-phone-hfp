@@ -275,6 +275,15 @@ no match. Saved notes, including manually entered notes, do not establish that a
 call happened; use call records or retained transcripts to verify that separately.
 Starting a new conversation preserves saved notes and configured caller access.
 
+You can ask in ordinary language: "Why did this number call?", "Who called and
+what did they want?", or "Did any caller mention the delivery?" Gemini uses
+saved notes for remembered facts and call records to identify a particular call.
+Call records contain IDs, times and event counts, not a reliable synopsis of why
+someone called. For a specific call's purpose, it uses source-linked notes or
+retained transcript text and explains when there is insufficient evidence.
+Admin lookup is read-only and cannot edit another caller's notes or access
+profiles outside the configured owner scope.
+
 ### Outgoing calls with a purpose
 
 Owner-requested outgoing calls do not require a destination entry in `phone.numbers`.
@@ -552,7 +561,8 @@ admin policy and profile.
 ### Automatic call memory closeout
 
 For routes with `remember: true` and caller-note write permission, the controller
-extracts useful facts, decisions, and commitments during the call and finishes
+extracts useful facts, preferences, substantive requests, reasons for calling,
+decisions and commitments during the call and finishes
 saving after hangup. The conversational agent does not need to invoke a notes
 tool. This works with Gemini and classic voice, with or without continuity.
 Extraction uses the routed Hermes profile's tools-disabled auxiliary model path
@@ -570,15 +580,27 @@ Extraction requires an exact caller quote and an assessment of confidence and
 relevance, including near-term plans and delivery updates. Uncertain fragments,
 conversational filler, and assistant-capability
 discussion are excluded from notes; enabled transcripts still retain the dialogue.
+The extraction instructions distinguish a genuine support request from a question
+about the assistant's tools, permissions or storage, and ask the model to condense
+repeated requests rather than record each conversational turn.
 These semantic assessments depend on the model and cannot guarantee perfect
 recognition. A recorded request does not mean the requested action was completed.
 
 Notes and transcripts serve different purposes. Notes provide quick, dated
 updates; enabled transcripts retain the detailed conversation for exact questions.
 Automatic notes never replace or delete transcripts and do not change transcript
-opt-ins or existing retention. With transcripts disabled, dialogue is processed
-in memory and only extracted facts/checkpoints are persisted. Checkpoints are
+opt-ins or existing retention. With both full transcripts and conversation
+continuity disabled, dialogue is processed in memory and only extracted
+facts/checkpoints are persisted. Checkpoints are
 attempted during the call, with a bounded queue and a final flush on hangup.
+
+Asking "What do you remember about me?" reads the current caller's notes. Asking
+why notes exist or how storage works is an explanation request, not a note update.
+An automatic save may still be pending during the call, so reading notes then can
+show the previous saved state. An explicit successful notes update can save a
+requested fact immediately. Gemini receives the current call's note permissions,
+automatic-save status, continuity mode and full-transcript setting; enabled
+retention alone does not establish that every word was recognized or saved.
 
 Set `phone.timezone` to an IANA timezone such as `Asia/Kolkata`. It defaults to the
 host timezone (UTC if unavailable). Each update includes the originating call,

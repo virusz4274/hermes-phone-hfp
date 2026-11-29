@@ -37,8 +37,9 @@ The shared owner readiness API remains pending under OPS-01.
   and an owner inbox with delivery/state/retention handling.
 - [ ] [REPORT-01](docs/implementation-spec.md#report-01) — Add automatic authorized
   finalized-transcript handoff and richer owner reports.
-- [ ] [VOICE-01](docs/implementation-spec.md#voice-01) — Supply missing effective
-  model/transcription/retention facts and a number-versus-human identity explanation.
+- [ ] [VOICE-01](docs/implementation-spec.md#voice-01) — Complete effective
+  model/transcription facts and a number-versus-human identity explanation alongside
+  the existing note, retention and continuity settings.
 - [ ] [OFFICE-01](docs/implementation-spec.md#office-01) — Combine dated history,
   inbox records, commitments and unresolved operations into an owner overview.
 - [ ] [OFFICE-02](docs/implementation-spec.md#office-02) — Add contact/preferences
