@@ -79,6 +79,12 @@ class HFPState:
     remote_name: Optional[str] = None
     caller_role: str = "unknown"
     remote_brsf: int = 0
+    chld_operations: frozenset[str] = field(default_factory=frozenset)
+    conference_phase: str = "idle"
+    conference_origin: str | None = None
+    conference_original_index: int | None = None
+    conference_added_index: int | None = None
+    conference_termination_reason: str | None = None
     indicators: dict[str, list[int]] = field(default_factory=dict)
 
     # Audio. ``audio_active`` is the legacy HFP call-audio indicator.  Physical
@@ -224,6 +230,13 @@ class HFPState:
             self.audio_capture_queue_peak_ms = 0.0
             self.audio_capture_overflow_bytes = 0
             self.indicators = {}
+            self.remote_brsf = 0
+            self.chld_operations = frozenset()
+            self.conference_phase = "idle"
+            self.conference_origin = None
+            self.conference_original_index = None
+            self.conference_added_index = None
+            self.conference_termination_reason = None
             self.health["rfcomm"] = "stopped"
             self.health["sco"] = "stopped"
             self._changed_locked()
@@ -269,6 +282,11 @@ class HFPState:
                 self.call_started_at = time.monotonic()
                 self.call_started_at_utc = _utc_now()
             elif state == CallState.IDLE:
+                self.conference_phase = "idle"
+                self.conference_origin = None
+                self.conference_original_index = None
+                self.conference_added_index = None
+                self.conference_termination_reason = None
                 self.call_started_at = None
                 self.call_started_at_utc = None
                 self.call_id = None
@@ -339,6 +357,11 @@ class HFPState:
                 self.call_started_at = time.monotonic()
                 self.call_started_at_utc = _utc_now()
             elif state == CallState.IDLE:
+                self.conference_phase = "idle"
+                self.conference_origin = None
+                self.conference_original_index = None
+                self.conference_added_index = None
+                self.conference_termination_reason = None
                 self.call_started_at = None
                 self.call_started_at_utc = None
                 self.call_id = None
@@ -622,6 +645,21 @@ class HFPState:
             self._changed_locked()
         self._notify_change()
 
+    def set_conference_phase(self, phase: str) -> None:
+        if phase not in {"idle", "dialing", "merging", "active", "uncertain"}:
+            raise ValueError("invalid conference phase")
+        with self._lock:
+            if self.conference_phase == phase:
+                return
+            self.conference_phase = phase
+            if phase == "idle":
+                self.conference_origin = None
+                self.conference_original_index = None
+                self.conference_added_index = None
+                self.conference_termination_reason = None
+            self._changed_locked()
+        self._notify_change()
+
     def set_health(self, component: str, value: str) -> None:
         with self._lock:
             if self.health.get(component) == value:
@@ -648,6 +686,7 @@ class HFPState:
                     "device_name": self.connected_name,
                 },
                 "call": {
+                    "conference_phase": self.conference_phase,
                     "id": self.call_id,
                     "generation": self.call_generation,
                     "state": self.call_state.value,
@@ -710,6 +749,7 @@ class HFPState:
             "connected_address": connection["device_address"],
             "connected_name": connection["device_name"],
             "call_state": call["state"],
+            "conference_phase": call["conference_phase"],
             "call_id": call["id"],
             "call_generation": call["generation"],
             "call_direction": call["direction"],

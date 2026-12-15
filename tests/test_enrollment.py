@@ -52,3 +52,24 @@ def test_service_env_phone_update_is_atomic_and_deduplicates(tmp_path):
         "HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n"
     )
     assert path.stat().st_mode & 0o077 == 0
+
+
+def test_clear_selection_suppresses_yaml_fallback_and_preserves_other_settings(tmp_path):
+    path = tmp_path / '.env'
+    path.write_text('# keep\nHFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n'
+                    'HFP_PHONE_SELF_NUMBER=+14155552671\nexport HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n')
+    original = path.read_bytes()
+    enrollment.clear_phone_in_service_env(path, expected=original)
+    assert path.read_text() == '# keep\nHFP_PHONE_SELF_NUMBER=+14155552671\nHFP_PHONE_ADDRESS=\n'
+    assert path.stat().st_mode & 0o077 == 0
+
+
+def test_clear_selection_rejects_concurrent_edit(tmp_path):
+    import pytest
+    path = tmp_path / '.env'
+    path.write_text('HFP_PHONE_ADDRESS=AA:BB:CC:DD:EE:FF\n')
+    original = path.read_bytes()
+    path.write_text('HFP_PHONE_ADDRESS=11:22:33:44:55:66\n')
+    with pytest.raises(RuntimeError, match='changed'):
+        enrollment.clear_phone_in_service_env(path, expected=original)
+    assert path.read_text() == 'HFP_PHONE_ADDRESS=11:22:33:44:55:66\n'

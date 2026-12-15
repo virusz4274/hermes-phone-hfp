@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
+import unicodedata
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -31,6 +33,108 @@ _BRIDGES: list = []
 _TASK_PEERS = web.AppKey('hfp_task_peers', list)
 _TASK_LOCK = web.AppKey('hfp_task_lock', asyncio.Lock)
 _OWNER_NOTE_TOOLS = {"hfp_phone_caller_read", "hfp_phone_caller_update"}
+
+
+def _conference_binding_allowed(bridge, call_id, session_id, hints):
+    """A phone-bound Hermes run may target only its own physical call."""
+    try:
+        if (session_id.startswith('hfp-') or bridge.foreground.root(session_id, **hints)
+                or bridge.is_managed(session_id, **hints)):
+            return bridge.execution_binding(session_id, **hints).get('call_id') == call_id
+        return True
+    except Exception:
+        return False
+
+
+def _profile_display_name(profile_home):
+    """Read only structured presentation metadata, never persona text."""
+    import yaml
+    try:
+        metadata = yaml.safe_load((profile_home / 'profile.yaml').read_text()) or {}
+        name = metadata.get('display_name') if isinstance(metadata, dict) else None
+        return name.strip() if isinstance(name, str) and name.strip() else None
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+
+
+def _valid_assistant_name(value, *, allow_lowercase=False):
+    """Accept a short proper name, not arbitrary persona instructions."""
+    if not isinstance(value, str):
+        return None
+    name = value.strip().strip('*_').strip()
+    words = name.split()
+    if not 1 <= len(words) <= 5 or len(name) > 64:
+        return None
+    # A role or description in title case is still not an agent name.
+    if words[0].casefold() in {
+        'a', 'an', 'ai', 'assistant', 'bot', 'concise', 'expert', 'friendly',
+        'helpful', 'human', 'owner', 'personal', 'professional', 'user',
+    } or words[-1].casefold() in {'assistant', 'bot'}:
+        return None
+    if any(word.casefold() in {'and', 'or', 'is', 'my', 'your', 'the'} for word in words):
+        return None
+    for word in words:
+        if word.isdigit():
+            continue
+        if (not word[0].isalpha() or (not allow_lowercase and word[0].islower())
+                or not all(c.isalpha() or unicodedata.category(c).startswith('M') or c in "'-’" for c in word)):
+            return None
+    return ' '.join(words)
+
+
+def _profile_assistant_name(profile_home):
+    """Extract an explicit identity from this profile's own free-form SOUL.
+
+    Never pass the full persona across the bridge. Unstructured prose is only
+    accepted when its first meaningful line explicitly names the assistant.
+    """
+    import yaml
+    try:
+        with (Path(profile_home) / 'SOUL.md').open(encoding='utf-8-sig') as source:
+            soul = source.read(65537)
+    except (OSError, UnicodeError):
+        return None
+    if len(soul) > 65536:
+        return None
+    soul = soul.lstrip()
+    front_name = None
+    if soul.startswith('---\n') or soul.startswith('---\r\n'):
+        parts = re.split(r'^---\s*$', soul, maxsplit=2, flags=re.MULTILINE)
+        if len(parts) < 3:
+            return None
+        try:
+            metadata = yaml.safe_load(parts[1]) or {}
+        except yaml.YAMLError:
+            return None
+        if not isinstance(metadata, dict):
+            return None
+        explicit = [metadata[k] for k in ('assistant_name', 'agent_name', 'name') if k in metadata]
+        if explicit:
+            names = [_valid_assistant_name(value, allow_lowercase=True) for value in explicit]
+            if not all(name and name == names[0] for name in names):
+                return None
+            front_name = names[0]
+        soul = parts[2]
+    # Ignore Markdown comments and headings, but do not scan later paragraphs
+    # for a coincidental person's name or quoted example.
+    soul = re.sub(r'<!--.*?-->', '', soul, flags=re.DOTALL)
+    lines = [line.strip() for line in soul.splitlines()
+             if line.strip() and not line.lstrip().startswith('#')]
+    if not lines:
+        return front_name
+    pattern = r'(?:you are|your name is)\s+([^,.;:!?\n]{1,64})(?:[,.;:!?]|$)'
+    match = re.match(pattern, lines[0], re.IGNORECASE)
+    prose_name = (_valid_assistant_name(match.group(1), allow_lowercase=lines[0].lower().startswith('your name is'))
+                  if match else None)
+    # Conflicting explicit identities are ambiguous; never select a person's
+    # name from a later instruction or silently override a frontmatter name.
+    names = [name for name in (front_name, prose_name) if name]
+    for line in lines:
+        for other in re.finditer(r'(?:^|(?<=[.!?])\s+)' + pattern, line, re.IGNORECASE):
+            candidate = _valid_assistant_name(other.group(1), allow_lowercase=other.group(0).lstrip().lower().startswith('your name is'))
+            if candidate and names and candidate.casefold() != names[0].casefold():
+                return None
+    return front_name or prose_name
 
 
 def register_caller_capability(ctx, *, name, schema, handler):
@@ -102,6 +206,8 @@ class PhoneBridge:
         *,
         profile: str,
         profile_config: dict,
+        display_name: str | None = None,
+        profile_home: Path | None = None,
     ):
         self.config, self.store, self.profile, self.profile_config = (
             config,
@@ -109,6 +215,8 @@ class PhoneBridge:
             profile,
             profile_config,
         )
+        self.display_name = display_name
+        self.profile_home = profile_home
         from .phone_workflows import GatewayPhoneWorkflows
         self.workflows = GatewayPhoneWorkflows(self)
         from .foreground import ForegroundRequests
@@ -392,6 +500,8 @@ class PhoneBridge:
                     "recipient_callbacks": True,
                     "callback_retry_delays_minutes": list(self.config.callback_retry_delays),
                     "profile": self.profile,
+                    "display_name": self.display_name,
+                    "assistant_name": (await asyncio.to_thread(_profile_assistant_name, self.profile_home) if self.profile_home else None) or "Hermes",
                     "caller_tools": sorted(self.tool_names),
                     "conversation_sessions": native['sessions'],
                     "parallel_phone_tasks": tasks is not None and native['sessions'] and identity['available'],
@@ -951,7 +1061,8 @@ def register(ctx):
     profile = ctx.profile_name
     store = CallerStore(home / "hfp-phone" / "callers.sqlite3")
     profile_config = yaml.safe_load((home / "config.yaml").read_text()) or {}
-    bridge = PhoneBridge(config, store, profile=profile, profile_config=profile_config)
+    bridge = PhoneBridge(config, store, profile=profile, profile_config=profile_config,
+                         display_name=_profile_display_name(home), profile_home=home)
     _BRIDGES.append(bridge)
 
     def wire(app, adapter):
@@ -975,7 +1086,8 @@ def register(ctx):
                     target_home / "hfp-phone" / "callers.sqlite3"
                 )
                 target_bridge = PhoneBridge(
-                    config, target_store, profile=target, profile_config=target_config
+                    config, target_store, profile=target, profile_config=target_config,
+                    display_name=_profile_display_name(target_home), profile_home=target_home,
                 )
                 target_bridge.wire(app, adapter, prefix="/p/" + target)
 
@@ -1238,6 +1350,13 @@ def register(ctx):
             )
         )
 
+    def phone_conference(args, **kwargs):
+        sid = str(kwargs.get('session_id') or '')
+        hints = {key: kwargs.get(key) for key in ('conversation_id', 'parent_session_id')}
+        if not _conference_binding_allowed(bridge, args.get('call_id'), sid, hints):
+            return json.dumps({'status': 'denied', 'message': 'Phone conference authority unavailable.'})
+        return json.dumps(control('/v1/phone/conference', {'call_id': args['call_id']}))
+
     def guard_phone_control(name, handler):
         # Enforce the same bound policy at execution, even if the host dispatches
         # a discovered plugin tool without running its pre-tool hook.
@@ -1301,6 +1420,9 @@ def register(ctx):
         ("hfp_phone_caller_update", owner_update, {"number": {"type": "string"},
             "notes": {"type": "string", "maxLength": 8000}, "expected_revision": {"type": "integer", "minimum": 0}}),
         ("hfp_phone_status", phone_status, {}),
+        ("hfp_phone_conference", phone_conference, {
+            'call_id': {'type': 'string', 'description': 'Exact current physical call ID from hfp_phone_status.'},
+        }),
         ("hfp_phone_transcripts", phone_transcripts, {
             "call_id": {"type": "string", "description": "Omit to list calls; supply a listed call ID to read it."},
             "after_id": {"type": "integer", "minimum": 0, "description": "Pagination cursor from next_after_id; default 0."},
@@ -1339,6 +1461,8 @@ def register(ctx):
                                 if name == "hfp_phone_schedule_call" else
                                 "Start only an explicitly requested outgoing call. Supply purpose whenever the owner gives a goal, with all objectives and relevant context. For a future reminder use hfp_phone_schedule_reminder; for other future phone objectives use hfp_phone_schedule_call. Saved recipient notes load automatically. Success means voice ready, not task completed. The workflow follow-up decides bounded retries after verified outcomes; do not create parallel calls."
                                 if name == "hfp_phone_start_call" else
+                                "Add the configured owner or admin to the active Gemini call when needed. Use the current call ID from hfp_phone_status. Pending does not confirm a merged call; check status."
+                                if name == 'hfp_phone_conference' else
                                 "Owner phone control. Start only explicitly requested calls. Approve only an exact action the owner has approved; never infer approval."),
                 "parameters": {
                     "type": "object",

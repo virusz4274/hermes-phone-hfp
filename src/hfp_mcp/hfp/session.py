@@ -491,6 +491,7 @@ class ATEventDispatcher:
         with state._lock:
             present = state.call_state != CallState.IDLE
         self._call_info = CallInfo(generation=1 if present else 0, was_active=state.call_state == CallState.ACTIVE)
+        self._external_single_observations = 0
 
     @property
     def call_info(self) -> CallInfo:
@@ -501,6 +502,14 @@ class ATEventDispatcher:
         return self._broker
 
     async def run(self) -> None:
+        monitor = asyncio.create_task(self._monitor_unowned_calls(), name="hfp-unowned-call-monitor")
+        try:
+            await self._run_events()
+        finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+
+    async def _run_events(self) -> None:
         if self._event_queue is None:
             raise RuntimeError("AT event queue is not initialized")
         while True:
@@ -539,14 +548,20 @@ class ATEventDispatcher:
         if prefix == URC_CIEV:
             self._handle_ciev(payload)
         elif prefix == "RING":
-            self._set_call_state(CallState.INCOMING, CallDirection.INCOMING)
+            if self._state.call_state == CallState.ACTIVE and self._state.conference_phase == "idle":
+                self._mark_unowned_multicall()
+            elif self._state.conference_phase == "active":
+                self._state.set_conference_phase("uncertain")
+            elif self._state.conference_phase == "idle":
+                self._set_call_state(CallState.INCOMING, CallDirection.INCOMING)
         elif prefix == URC_CLIP:
             try:
                 caller = parse_clip(payload)
             except ATProtocolError as exc:
                 log.warning("Invalid +CLIP result: %s", exc)
             else:
-                self._apply_clip(caller)
+                if self._state.conference_phase == "idle":
+                    self._apply_clip(caller)
         elif prefix == "+CLCC":
             try:
                 entry = parse_clcc(payload)
@@ -555,6 +570,14 @@ class ATEventDispatcher:
             else:
                 self.apply_clcc_entries((entry,))
         elif prefix in ("NO CARRIER", "BUSY", "NO ANSWER"):
+            if self._state.conference_phase != "idle":
+                # A terminal indication may refer to just the second leg.
+                # Reconcile with CLCC before ending the original call.
+                with self._state._lock:
+                    self._state.conference_termination_reason = prefix.lower().replace(" ", "_")
+                if self._state.conference_phase == "active":
+                    self._state.set_conference_phase("uncertain")
+                return
             log.info("Call ended by remote (%s)", prefix)
             self._end_call(prefix.lower().replace(" ", "_"))
         elif prefix == "+BCS":
@@ -587,9 +610,20 @@ class ATEventDispatcher:
                 name: int(indicator[1])
                 for name, indicator in self._state.indicators.items()
             }
+            phase = self._state.conference_phase
+            call_state = self._state.call_state
         setup = values.get("callsetup", 0)
-        active = values.get("call", 0) == 1
         held = values.get("callheld", 0) != 0
+        if phase != "idle":
+            # Changes while merged can expose an isolated leg. Stop output as
+            # soon as indicators show a split, before the next CLCC poll.
+            if phase == "active" and (setup or held or not values.get("call", 0)):
+                self._state.set_conference_phase("uncertain")
+            return
+        if call_state == CallState.ACTIVE and (setup or held):
+            self._mark_unowned_multicall()
+            return
+        active = values.get("call", 0) == 1
         if setup == 1:
             self._set_call_state(CallState.INCOMING, CallDirection.INCOMING)
         elif setup == 2:
@@ -604,21 +638,34 @@ class ATEventDispatcher:
         else:
             self._end_call()
 
-    async def query_current_calls(self, timeout: float | None = None) -> tuple[CLCCEntry, ...]:
+    async def query_current_calls(self, timeout: float | None = None, *, guard: Callable[[], bool] | None = None, apply: bool = True) -> tuple[CLCCEntry, ...]:
         result = await self._broker.execute(
             CMD_CLCC,
             expected_prefixes=("+CLCC",),
             require_result=False,
             timeout=timeout,
+            guard=guard,
         )
         entries = tuple(parse_clcc(item.payload) for item in result.matching("+CLCC"))
-        self.apply_clcc_entries(entries)
+        if guard is not None and not guard():
+            raise ATCommandPreconditionFailed(CMD_CLCC, "call state changed while querying")
+        if apply:
+            self.apply_clcc_entries(entries)
         return entries
 
     def apply_clcc_entries(self, entries: Iterable[CLCCEntry]) -> None:
         calls = tuple(entries)
         if not calls:
             self._end_call()
+            return
+        if (self._state.conference_phase == "idle" and self._state.call_state == CallState.ACTIVE
+                and (len(calls) > 1 or any(call.multiparty for call in calls))):
+            self._mark_unowned_multicall()
+        if self._state.conference_phase != "idle":
+            # Keep the original caller's immutable identity and direction even
+            # while the new outgoing leg is the active primary CLCC entry.
+            self._call_info = replace(self._call_info, calls=calls)
+            self._notify_call_info()
             return
         priority = {
             CLCCStatus.ACTIVE: 0,
@@ -659,6 +706,83 @@ class ATEventDispatcher:
                 direction=_direction_text(primary.direction),
             )
         self._notify_call_info()
+
+    def _mark_unowned_multicall(self) -> None:
+        """Keep the old caller binding when the handset starts another leg."""
+        with self._state._lock:
+            if self._state.conference_phase != "idle" or self._state.call_state != CallState.ACTIVE:
+                return
+            old_calls = self._call_info.calls
+            self._state.conference_original_index = (
+                old_calls[0].index if len(old_calls) == 1 and not old_calls[0].multiparty else None
+            )
+            self._state.conference_origin = "external"
+            self._external_single_observations = 0
+        self._state.set_conference_phase("uncertain")
+
+    async def _monitor_unowned_calls(self) -> None:
+        """Detect calls merged at the handset without going through our API."""
+        retry_after = 0.0
+        while True:
+            await asyncio.sleep(1.0)
+            if (asyncio.get_running_loop().time() < retry_after or self._broker.pending
+                    or self._broker.terminal_quarantined):
+                continue
+            with self._state._lock:
+                identity = (self._state.connection_generation, self._state.call_generation, self._state.call_id)
+                phase = self._state.conference_phase
+                origin = self._state.conference_origin
+                active = (self._state.call_state == CallState.ACTIVE
+                          or (origin == "external" and self._state.call_state == CallState.ENDING))
+            if not active or not identity[2] or (phase != "idle" and origin != "external"):
+                continue
+
+            def same_call() -> bool:
+                with self._state._lock:
+                    return (not self._is_stale_generation()
+                            and self._state.connection_generation == identity[0]
+                            and self._state.call_generation == identity[1]
+                            and self._state.call_id == identity[2]
+                            and (self._state.call_state == CallState.ACTIVE
+                                 or (self._state.conference_origin == "external"
+                                     and self._state.call_state == CallState.ENDING))
+                            and (self._state.conference_phase == "idle"
+                                 or self._state.conference_origin == "external"))
+
+            try:
+                calls = await self.query_current_calls(timeout=3.0, guard=same_call, apply=False)
+            except ATCommandPreconditionFailed:
+                continue
+            except (ATCommandError, ATProtocolError):
+                # A previously confirmed call remains gated if inspection is
+                # unavailable; absence of a response never proves a split ended.
+                # Avoid filling the AT queue or repeatedly quarantining the
+                # channel on phones that reject or ignore CLCC.
+                retry_after = asyncio.get_running_loop().time() + 30.0
+                continue
+            if not same_call():
+                continue
+            if not calls:
+                self.apply_clcc_entries(calls)
+                continue
+            if self._state.conference_phase == "idle" and (len(calls) > 1 or any(c.multiparty for c in calls)):
+                self._mark_unowned_multicall()
+            # A passive poll must never repeatedly relabel caller identity or
+            # turn a verified identity back into an unvalidated one.
+            self._call_info = replace(self._call_info, calls=calls)
+            with self._state._lock:
+                external = self._state.conference_origin == "external"
+                original = self._state.conference_original_index
+                indicators = {name: int(value[1]) for name, value in self._state.indicators.items()}
+            sole_original = (external and self._state.call_state == CallState.ACTIVE
+                             and original is not None and len(calls) == 1
+                             and calls[0].index == original and calls[0].status == CLCCStatus.ACTIVE
+                             and not calls[0].multiparty and not indicators.get("callsetup", 0)
+                             and not indicators.get("callheld", 0))
+            self._external_single_observations = self._external_single_observations + 1 if sole_original else 0
+            if self._external_single_observations >= 2 and same_call():
+                self._state.set_conference_phase("idle")
+                self._external_single_observations = 0
 
     def _apply_clip(self, caller: CLIPInfo) -> None:
         self._call_info = CallInfo(

@@ -5,19 +5,19 @@ All tuneable values live here.
 
 # HFP 1.8 Hands-Free features bitmask (sent in AT+BRSF, Table 3.7)
 # Bit 0 (  1): EC/NR function — no
-# Bit 1 (  2): Three-way calling — no
+# Bit 1 (  2): Three-way calling — yes
 # Bit 2 (  4): CLI presentation capability — yes
 # Bit 3 (  8): Voice recognition activation — no
 # Bit 4 ( 16): Remote volume control — no
 # Bit 5 ( 32): Enhanced call status — yes
 # Bit 6 ( 64): Enhanced call control — no
 # Bit 7 (128): Codec negotiation (mSBC) — no, keep CVSD/8 kHz for simplicity
-HFP_HF_BRSF_FEATURES: int = (1 << 2) | (1 << 5)  # 36
+HFP_HF_BRSF_FEATURES: int = (1 << 1) | (1 << 2) | (1 << 5)
 
 # The SDP Profile1 ``Features`` field uses a different bit assignment from
-# AT+BRSF.  Advertise CLI presentation only.  In
+# AT+BRSF.  Advertise three-way calling and CLI presentation.  In
 # particular SDP bit 5 (wide-band speech) stays clear until mSBC exists.
-HFP_SDP_FEATURES: int = 1 << 2  # 4
+HFP_SDP_FEATURES: int = (1 << 1) | (1 << 2)
 
 # One-release import alias. New code must use the transport-specific constant.
 HFP_HF_FEATURES: int = HFP_HF_BRSF_FEATURES

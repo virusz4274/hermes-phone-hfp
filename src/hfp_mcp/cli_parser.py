@@ -11,7 +11,7 @@ import runpy
 import sys
 
 
-RUNTIME_COMMANDS = frozenset({"doctor", "enroll", "wait-live", "route", "caller", "phone", "transcript"})
+RUNTIME_COMMANDS = frozenset({"doctor", "enroll", "unenroll", "wait-live", "route", "caller", "phone", "transcript"})
 MANAGEMENT_COMMANDS = frozenset({"install", "status", "enable", "disable", "restart", "update", "reset", "uninstall"})
 
 
@@ -95,6 +95,7 @@ def build_parser(*, managed=False, prog="hfp-mcp", version_provider=None):
     doctor.add_argument("--hermes-home", type=Path, help="Existing local Hermes profile (default: HERMES_HOME or ~/.hermes)")
     enroll = commands.add_parser("enroll", help="Open a bounded phone pairing/configuration window")
     enroll.add_argument("--timeout", type=int, default=180, help="Pairing window in seconds, 30–600 (default: 180)")
+    commands.add_parser("unenroll", help="Remove the selected phone's Bluetooth pairing and clear its selection")
     wait_live = commands.add_parser("wait-live", help="Wait for service and daemon liveness")
     wait_live.add_argument("--timeout", type=float, default=30.0, help="Maximum wait in seconds, up to 300 (default: 30)")
     route = commands.add_parser("route", help="Validate or explain caller routing")

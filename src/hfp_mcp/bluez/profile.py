@@ -26,8 +26,7 @@ PROFILE1_IFACE = "org.bluez.Profile1"
 
 # SDP Hands-Free SupportedFeatures bits are *not* AT+BRSF bits.  In
 # particular, SDP bit 5 means wide-band speech, which this CVSD-only bridge
-# must not advertise.  Caller-ID presentation is the only SDP feature backed
-# end-to-end by the core session implementation today.
+# must not advertise. Three-way calling and caller-ID presentation are supported.
 SDP_FEATURE_EC_NR = 1 << 0
 SDP_FEATURE_THREE_WAY = 1 << 1
 SDP_FEATURE_CLI_PRESENTATION = 1 << 2

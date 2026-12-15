@@ -35,10 +35,15 @@ class PhoneController:
         timing_sink=None,
         ledger=None,
         full_transcripts=False,
+        conference=None,
     ):
         self.config = config
         self.ledger = ledger
         self.full_transcripts = full_transcripts
+        self.conference = conference
+        self._conference_seen_active = False
+        self._conference_guarded = False
+        self._conference_last_phase = 'idle'
         self.memory_capture = None
         self.memory_tasks = set()
         from .memory_capture import initialize
@@ -203,12 +208,38 @@ class PhoneController:
         task.add_done_callback(self.memory_tasks.discard)
 
     def capture_memory(self, event):
+        if self._shared_conference_event(event):
+            return
         if self.memory_capture:
             try:
                 self.memory_capture.capture(event)
             except Exception as exc:
                 self.memory_capture.data['capture_complete'] = False
                 self.status['memory_save'] = {'status': 'failed', 'reason': type(exc).__name__, 'call_id': event['session_id']}
+
+    def _shared_conference_event(self, event):
+        if (event.get('metadata') or {}).get('shared_conference'):
+            return True
+        manager = getattr(self.voice, 'manager', None)
+        if manager and getattr(manager, '_conference_mode', False):
+            return True
+        return self.snapshot().get('call', {}).get('conference_phase', 'idle') != 'idle'
+
+    def capture_transcript(self, event):
+        """Keep mixed participants out of caller-specific continuity and notes."""
+        if self._shared_conference_event(event):
+            if not self.full_transcripts or not self.transcript_sink:
+                return
+            event = {**event, 'metadata': {**(event.get('metadata') or {}), 'shared_conference': True}}
+        elif self.conversation:
+            self.conversation.capture(event)
+            return
+        if self.transcript_sink:
+            try:
+                self.transcript_sink(event)
+            except Exception as exc:
+                self.status['transcript_storage_error'] = type(exc).__name__
+                log.error('Phone transcript storage failed: %s', type(exc).__name__)
 
     @staticmethod
     def identity(state):
@@ -287,6 +318,7 @@ class PhoneController:
                     continue
                 state = self.snapshot()
                 call_id, phase, number = self.identity(state)
+                await self._sync_conference_voice(state, call_id, phase)
                 if call_id and call_id == self.excluded_call_id:
                     await asyncio.sleep(0.2)
                     continue
@@ -362,6 +394,29 @@ class PhoneController:
                         await self.end(self.call_id)
                 await self.finish()
                 await asyncio.sleep(1)
+
+    async def _sync_conference_voice(self, state, call_id, phase):
+        conference_phase = state.get('call', {}).get('conference_phase', 'idle')
+        if not self.call_id or call_id != self.call_id or not self.voice:
+            return
+        manager = getattr(self.voice, 'manager', None)
+        if conference_phase == 'active':
+            if (self._conference_seen_active and self._conference_last_phase == 'uncertain'
+                    and manager):
+                await manager.set_conference_mode(True,
+                    wake_name=getattr(manager, 'agent_name', None), muted=False)
+            self._conference_seen_active = True
+        elif (conference_phase == 'uncertain'
+              and self._conference_last_phase != 'uncertain' and manager):
+            await manager.set_conference_mode(True,
+                wake_name=getattr(manager, 'agent_name', None), muted=True)
+            self._conference_guarded = True
+        elif (conference_phase == 'idle' and (self._conference_seen_active or self._conference_guarded)
+              and phase == 'active' and manager):
+            await manager.set_conference_mode(False)
+            self._conference_seen_active = False
+            self._conference_guarded = False
+        self._conference_last_phase = conference_phase
 
     @managed_action(quiet=True)
     async def serve(self, call_id, number, route):
@@ -876,6 +931,7 @@ class PhoneController:
         from datetime import datetime
         from zoneinfo import ZoneInfo
         from .call_memory import timezone_name
+        from .gemini_live import assistant_name
 
         policy = self.config.policies[self.route.policy]
         access = (
@@ -902,7 +958,7 @@ class PhoneController:
         brief = self.call_brief()
         return (
             ("This is an outgoing call. Wait for the recipient to speak first, then "
-             "introduce yourself as Hermes, an assistant, using the owner's name only if supplied. "
+             "introduce yourself as " + json.dumps(assistant_name(self.capabilities.get('assistant_name')), ensure_ascii=False) + ", an assistant, using the owner's name only if supplied. "
              "If this call has a cached spoken opening, it handles that introduction; "
              "after the recipient replies, continue with the purpose without repeating it. "
              "Naturally pursue all objectives in the owner call brief; do not read it verbatim. "
@@ -984,6 +1040,10 @@ class PhoneController:
         current_id, phase, _ = self.identity(self.snapshot())
         if not self.binding or not self.api or current_id != self.call_id or phase != "active":
             return {"status": "error", "message": "This phone session has ended."}
+        if request.name == 'request_conference':
+            if request.arguments or not self.conference:
+                return {'status': 'denied', 'message': 'Conference calling is unavailable.'}
+            return await self.conference(self.call_id)
         if request.name == 'request_callback':
             source = self.callback_source()
             if not source:
@@ -1142,15 +1202,7 @@ class PhoneController:
         event = {"session_id": call_id, "provider": provider, "direction": direction,
                  "text": text, "timestamp": time.time() if timestamp is None else timestamp, "metadata": metadata or {}, "event_id": uuid.uuid4().hex}
         self.capture_memory(event)
-        if self.conversation:
-            self.conversation.capture(event)
-            return
-        if self.transcript_sink:
-            try:
-                self.transcript_sink(event)
-            except Exception as exc:
-                self.status["transcript_storage_error"] = type(exc).__name__
-                log.error("Phone transcript storage failed: %s", type(exc).__name__)
+        self.capture_transcript(event)
 
     def record_timing(self, stage, detail, *, call_id=None):
         call_id = call_id or self.call_id
@@ -1237,6 +1289,9 @@ class PhoneController:
                     await api.stop()
             await api.close()
         self.voice = self.api = self.binding = self.request_binding = None
+        self._conference_seen_active = False
+        self._conference_guarded = False
+        self._conference_last_phase = 'idle'
         self.capabilities = {}
         self.outbound_context = None
         self._binding_deadlines.clear()

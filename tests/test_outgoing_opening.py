@@ -44,6 +44,69 @@ def test_cached_introduction_replaces_model_introduction_instruction():
     assert 'FIRST substantive reply must immediately explain why you called' in cached
 
 
+@pytest.mark.parametrize('configured,expected', [('spoken', 'chime'), ('chime', 'chime'), ('off', None)])
+def test_custom_profile_opening_does_not_use_hermes_clip(monkeypatch, configured, expected):
+    monkeypatch.setattr(server, '_gemini_live_manager', None)
+    monkeypatch.setattr(server, '_gemini_allowed_tools', frozenset())
+    monkeypatch.setenv('HFP_GEMINI_OUTGOING_GREETING', configured)
+    c = server._create_phone_controller(RoutingConfig.parse(routing_data()))
+    c.route = c.config.resolve('+919876543210')[0]
+    c.capabilities = {'assistant_name': 'Atlas', 'display_name': 'Unrelated profile label'}
+    c.snapshot = lambda: {'call': {'direction': 'outgoing'}}
+    manager = c.make_voice('gemini_live', c).manager
+    assert manager.agent_name == 'Atlas'
+    assert (manager.outgoing_opening.mode if manager.outgoing_opening else None) == expected
+    assert not manager.outgoing_opening or not manager.outgoing_opening.text
+    config = gemini_live._live_config('', None, set(), call_direction='outgoing',
+                                      agent_name=manager.agent_name,
+                                      cached_spoken_opening=bool(manager.outgoing_opening and manager.outgoing_opening.text))
+    assert 'Introduce yourself once as "Atlas"' in config['system_instruction']
+    assert 'introduces Hermes' not in config['system_instruction']
+
+
+def test_profiles_keep_distinct_names_for_wake_and_prompts(monkeypatch):
+    monkeypatch.setenv('HFP_CONFERENCE_WAKE_NAME', 'SharedOverride')
+    managers = []
+    for name in ('Atlas', 'Nova'):
+        c = server._create_phone_controller(RoutingConfig.parse(routing_data()))
+        c.route = c.config.resolve('+919876543210')[0]
+        c.capabilities = {'assistant_name': name}
+        c.snapshot = lambda: {'call': {'direction': 'incoming'}}
+        managers.append(c.make_voice('gemini_live', c).manager)
+    assert [m.agent_name for m in managers] == ['Atlas', 'Nova']
+    for manager in managers:
+        prompt = gemini_live._live_config('', None, set(), agent_name=manager.agent_name)['system_instruction']
+        assert f'Your name is "{manager.agent_name}"' in prompt
+        assert 'SharedOverride' not in prompt
+
+
+def test_outgoing_context_uses_the_routed_agent_name():
+    c = server._create_phone_controller(RoutingConfig.parse(routing_data()))
+    c.route = c.config.resolve('+919876543210')[0]
+    c.capabilities = {'assistant_name': 'Atlas', 'display_name': 'Profile Label'}
+    c.binding = {'persistent': False}
+    c.snapshot = lambda: {'call': {'id': 'test-call', 'direction': 'outgoing'}}
+    context = c.voice_context()
+    assert 'introduce yourself as "Atlas"' in context
+    assert 'introduce yourself as Hermes' not in context
+    assert 'Profile Label' not in context
+
+
+@pytest.mark.asyncio
+async def test_conference_uses_profile_name_and_ignores_old_global_override(monkeypatch):
+    monkeypatch.setenv('HFP_CONFERENCE_WAKE_NAME', 'SharedOverride')
+    async def ok(*_): return {'ok': True}
+    for name in ('Atlas', 'Nova'):
+        manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok,
+                                                hangup=ok, agent_name=name)
+        await manager.set_conference_mode(True)
+        assert manager._conference_wake_name == name
+        prompt = gemini_live._live_config('', None, set(), conference_name=name,
+                                          agent_name=name)['system_instruction']
+        assert f'Your name is "{name}"' in prompt
+        assert 'SharedOverride' not in prompt
+
+
 @asynccontextmanager
 async def pipeline(monkeypatch, opening=True, fail_send=False, fail_first_input=False):
     async def ok(*_): return {'ok':True}

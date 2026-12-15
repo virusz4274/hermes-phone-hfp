@@ -143,12 +143,21 @@ BlueZ stores the Bluetooth bond and keys. `HFP_PHONE_ADDRESS` selects which
 bonded handset the daemon accepts; entering a MAC alone does not pair a phone.
 Reconnecting an enrolled handset does not require another enrollment window.
 
-To replace the handset, wait until calls are idle, turn off Bluetooth on the old
-phone, and repeat these steps with the new phone. Turning off the old phone
-prevents its reconnection from claiming the enrollment window. Enrollment
-selects one phone for the daemon and preserves existing Bluetooth bonds. If the
-new handset has a different SIM number, update `HFP_PHONE_SELF_NUMBER` before
-making outgoing calls and restart the daemon after editing its environment.
+To replace the handset, wait until calls are idle and turn off Bluetooth on the
+old phone. To remove its Bluetooth pairing and clear its HFP selection, run
+`hfp-mcp unenroll`; it removes only the enrolled handset and preserves other
+pairings, caller routes, and history. The phone service must be running so the
+command can verify that the call is idle. You can also skip removal and leave its
+bond in BlueZ. Then enroll the new phone as above. If the new handset has a
+different SIM number, update `HFP_PHONE_SELF_NUMBER` before making outgoing
+calls; unenrollment preserves that setting. Restart the daemon after editing its
+environment. Unenrollment leaves `HFP_PHONE_ADDRESS=` blank in the daemon
+environment so an older address in YAML cannot become selected again; enrollment
+replaces the blank value with the new address.
+
+Unenrollment operates on the local service and its Bluetooth adapter. It refuses
+ambiguous shell or service overrides and adapter mismatches; resolve those settings
+or remove the pairing manually after verifying the intended device.
 
 ### Phone address and environment
 

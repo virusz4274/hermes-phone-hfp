@@ -356,15 +356,16 @@ The destination must differ from the paired handset's own SIM number.
 See [Hermes phone request lifecycle](hermes-call-workflows.md) for retry limits,
 calling hours, authorization, upgrade and data handling.
 
-Incoming Gemini calls wait for the caller's hello or opening request; Hermes then
-responds naturally. Outgoing calls and scheduled callbacks play a cached spoken
-opening once after answer and audio-stream acquisition: “Hello, this is Hermes,
-an AI assistant.” The clip uses the same Gemini HFP stream and paced playback
-queue. It does not request a model-generated startup turn, create another audio
-owner, make a TTS request during the call, or hang up when playback finishes.
+Incoming Gemini calls wait for the caller's hello or opening request; the assistant
+then responds naturally using its selected profile's name. For the name Hermes,
+outgoing calls and scheduled callbacks play a cached spoken opening once after
+answer and audio-stream acquisition: “Hello, this is Hermes, an AI assistant.”
+For another profile name, the default opening uses a chime, followed by Gemini's
+spoken introduction using that name after the recipient speaks. The opening uses
+the same Gemini HFP stream and paced playback queue.
 
 After the recipient replies, Gemini follows the supplied purpose without repeating
-the cached introduction unless clarification is needed. Recipient microphone
+any cached introduction unless clarification is needed. Recipient microphone
 activity interrupts the local clip; a model reply also clears any remaining local
 playback. Reconnects and conversation resets do not replay it. Queued/interrupted/
 sent-to-HFP receipts are available in Gemini status and final call metrics; sending
@@ -460,6 +461,40 @@ completion. An explicit caller request to hang up, remote hangup, and configured
 call limits still apply. Task acceptance, note reads/saves, reminders and calendar
 bookings each have distinct receipts; a calendar booking needs independently
 configured Hermes tools.
+
+### Adding the owner or admin to a call
+
+Set `HFP_PHONE_OWNER_NUMBER` in the daemon environment to the trusted person's
+number, distinct from the paired handset's own `HFP_PHONE_SELF_NUMBER`. For an
+ordered set of destinations, set `HFP_PHONE_CONFERENCE_NUMBERS` to a comma-separated
+list; this replaces the single owner number for conference calls. Gemini may ask
+to add one of these numbers when help is needed, and Hermes can use
+`hfp_phone_conference` with the active call ID from `hfp_phone_status`. The caller
+and the model cannot select an arbitrary destination. A pending result does not
+confirm an answer or a merge; check the reported conference state.
+
+The phone and carrier must support holding and merging a second call over HFP.
+The original caller is held while the other number is dialed. An uncertain call
+or merge is not automatically repeated. Gemini is muted during setup and while
+the result is uncertain; the conversation resumes when the phone confirms the
+original call is again alone.
+
+During a confirmed conference, address each question or instruction to the
+assistant by the name set in the selected Hermes profile's `SOUL.md`, for example,
+“Hey Miss Minutes, what did we agree?” Explicit identity statements such as
+`You are Miss Minutes, ...` or `Your name is Miss Minutes` as the first prose
+line let the phone reliably read the same name without copying the rest of the
+persona. A SOUL frontmatter `assistant_name` or `agent_name` field also works.
+If no clear name is present, the phone uses `Hermes`. Recognition is best effort
+and may require repeating a request. The name is resolved when the routed call
+starts and remains the same through reconnects; edits to `SOUL.md` apply to
+subsequent calls.
+Gemini listens to the shared audio and starts with a fresh
+provider context when the conference begins; private tools and earlier caller
+context are not shared with the other participant. Each addressed reply uses a
+separate Gemini Live session with recent shared-call context; this adds provider
+usage and can add response latency. Full transcript retention remains separately
+configured, while wake recognition uses input transcription in memory.
 
 ### Notes from owner chat
 

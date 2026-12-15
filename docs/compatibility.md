@@ -12,7 +12,7 @@ establish support for every Bluetooth adapter or handset.
 | Bluetooth host | Debian-family Linux, systemd; Raspberry Pi OS Bookworm/Trixie | Installer targets; fresh-machine validation is required on each platform |
 | Phone / Bluetooth controller | HFP Audio Gateway + SCO over HCI | No universal handset/adapter claim; publish results with model and OS versions |
 | Call audio | CVSD, 8 kHz mono PCM | Wideband mSBC is not implemented |
-| Gemini Live | Default `gemini-3.1-flash-live-preview`, google-genai 2.x >=2.16 | `HFP_GEMINI_LIVE_MODEL` may override it; dated October rehearsals used `gemini-3.8-live`. Local configuration checks and individual rehearsals do not certify every model/audio scenario |
+| Gemini Live | Default `gemini-4-live`, google-genai 2.x >=2.16 | `HFP_GEMINI_LIVE_MODEL` may override it; the configured account must have access to the selected model. Local configuration checks and individual rehearsals do not certify every model/audio scenario |
 | Classic voice | Hermes STT/TTS, ffmpeg, and exact admitted-run identity | Disabled when exact run identity is unavailable; local speech prerequisites alone do not establish readiness |
 
 The phone plugin's base package does not require the MCP SDK, uvicorn, or native

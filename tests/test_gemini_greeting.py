@@ -13,7 +13,7 @@ from tests.test_phone_routing import routing_data
 async def test_call_setup_does_not_trigger_greeting(direction, transition):
     async def ok(*_): return {'ok': True}
     manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok,
-        call_direction=direction, call_purpose='Remind the recipient to start recording a video.')
+        call_direction=direction, call_purpose='Remind the recipient to start recording a video.', agent_name='Atlas')
     manager._caller_spoke = True
     sent, configs = [], []
     class Session:
@@ -46,6 +46,7 @@ async def test_call_setup_does_not_trigger_greeting(direction, transition):
     assert not sent
     assert all(('OUTGOING call' if direction == 'outgoing' else 'INCOMING call') in config['system_instruction']
                for config in configs)
+    assert all('Your name is "Atlas"' in config['system_instruction'] for config in configs)
     assert 'SAME physical call' in configs[1]['system_instruction']
     if direction == 'outgoing':
         assert all('start recording a video' in c['system_instruction'] for c in configs)

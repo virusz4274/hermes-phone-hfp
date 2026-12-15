@@ -200,6 +200,9 @@ _manager: BlueZManager | None = None
 _rfcomm_thread: RFCOMMThread | None = None
 _dispatcher_task: asyncio.Task | None = None
 _at_broker = None
+_conference_controller = None
+_conference_request_task: asyncio.Task | None = None
+_conference_request_identity: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -250,6 +253,7 @@ _last_call_media_metrics: dict | None = None
 _call_media_metric_archive: dict[str, dict[str, dict]] = {}
 _call_media_metric_archive_lock = threading.Lock()
 _call_control_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
+_conference_admission_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 _connection_control_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 _audio_lifecycle_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 _audio_reclaim_tasks: dict[str, asyncio.Task] = {}
@@ -293,7 +297,7 @@ def _retire_connection_context(
 ) -> None:
     """Stop only resources belonging to ``context``; never a replacement."""
 
-    global _connection_context, _rfcomm_thread, _dispatcher_task, _at_broker
+    global _connection_context, _rfcomm_thread, _dispatcher_task, _at_broker, _conference_controller
     context.broker.abort(reason)
     rfcomm_thread = _rfcomm_threads.pop(context.generation, None)
     if rfcomm_thread is not None:
@@ -310,6 +314,7 @@ def _retire_connection_context(
         if session_task is not current_task:
             session_task.cancel()
     if _connection_context is context:
+        _conference_controller = None
         _connection_context = None
         if _rfcomm_thread is rfcomm_thread:
             _rfcomm_thread = None
@@ -1216,7 +1221,7 @@ async def lifespan(app: FastMCP) -> AsyncIterator[None]:
 
 
 async def _run_handshake_and_session(context: RFCOMMConnectionContext) -> None:
-    global _rfcomm_thread, _dispatcher_task, _at_broker
+    global _rfcomm_thread, _dispatcher_task, _at_broker, _conference_controller
 
     # RFCOMM thread must start BEFORE the handshake: the handshaker writes
     # commands to the captured command queue and reads responses from the
@@ -1432,6 +1437,8 @@ async def _run_handshake_and_session(context: RFCOMMConnectionContext) -> None:
     _dispatcher_tasks[generation] = dispatcher_task
     if _is_current_connection(context):
         _dispatcher_task = dispatcher_task
+        from .hfp.conference import ConferenceController
+        _conference_controller = ConferenceController(_state, dispatcher)
 
     def _forget_dispatcher(completed: asyncio.Task) -> None:
         if _dispatcher_tasks.get(generation) is completed:
@@ -2570,6 +2577,21 @@ async def hangup() -> dict:
     """
     with _state._lock:
         target = (_state.connection_generation, _state.call_generation, _state.call_id)
+    async with _loop_lock(_conference_admission_locks):
+        return await _hangup_target(target)
+
+
+async def _hangup_target(target: tuple) -> dict:
+    task = _conference_request_task
+    if (task is not None and not task.done() and task is not asyncio.current_task()
+            and _conference_request_identity == target):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        # The broker quarantines an orphaned AT terminal after cancellation.
+        # Wait for it rather than treating its late OK as the hangup response.
+        broker = get_at_command_broker(_state)
+        while broker.terminal_quarantined and _call_command_matches(target, set(CallState)):
+            await asyncio.sleep(0.05)
     async with _loop_lock(_call_control_locks):
         if not _call_command_matches(target, set(CallState)):
             return {"ok": False, "error": "Call changed before hangup"}
@@ -3199,6 +3221,121 @@ def _get_gemini_live_manager() -> GeminiLiveManager:
 
 
 @mcp.tool()
+@managed_action
+async def request_owner_conference(call_id: str) -> dict:
+    """Add a configured owner/admin to the specified active Gemini call.
+
+    The immediate pending result is not confirmation that the call merged.
+    Inspect phone status for its eventual conference state.
+    """
+    async with _loop_lock(_conference_admission_locks):
+        return await _request_owner_conference_unlocked(call_id)
+
+
+async def _request_owner_conference_unlocked(call_id: str) -> dict:
+    """Start one trusted escalation for the current physical call.
+
+    The model and control clients never supply a destination. A definite failure
+    may advance to the next configured number; uncertain results never redial.
+    """
+    global _conference_request_task, _conference_request_identity
+    controller = _phone_controller
+    physical = _conference_controller
+    config = _runtime_config
+    if (not controller or not config or not physical or not call_id
+            or controller.call_id != call_id or _state.call_id != call_id
+            or _state.call_state != CallState.ACTIVE):
+        return {'status': 'unavailable', 'message': 'No active conference-capable phone session.'}
+    manager = getattr(controller.voice, 'manager', None)
+    if not manager or not manager.running:
+        return {'status': 'unavailable', 'message': 'Gemini Live must be active for a conference.'}
+    if (_conference_request_task and not _conference_request_task.done()) or _state.conference_phase != 'idle':
+        return {'status': 'pending', 'message': 'A conference request is already in progress.'}
+    numbers = config.conference_numbers or ((config.owner_number,) if config.owner_number else ())
+    targets = []
+    for number in numbers:
+        normalized = normalize_phone_number(number, config.default_region)
+        try:
+            _reject_self_call(normalized)
+        except (ValueError, ATCommandError, ContractError):
+            continue
+        if normalized != controller._number and normalized not in targets:
+            targets.append(normalized)
+    if not targets:
+        return {'status': 'unavailable', 'message': 'No distinct owner or admin conference destination is configured.'}
+    state = _state
+    connection = _connection_context
+    call_generation = getattr(state, 'call_generation', None)
+
+    def original_call_current():
+        return (_state is state and _connection_context is connection
+                and _phone_controller is controller and controller.call_id == call_id
+                and state.call_id == call_id
+                and getattr(state, 'call_generation', None) == call_generation)
+
+    # Gate first: after ATD the audio may temporarily contain only the added
+    # participant and must never receive an unsolicited reply or private tool.
+    await manager.set_conference_mode(True, wake_name=getattr(manager, 'agent_name', None), muted=True)
+    if not original_call_current():
+        return {'status': 'unavailable', 'message': 'The original call ended.'}
+
+    async def run():
+        result = {'status': 'uncertain', 'error': 'conference operation interrupted'}
+        try:
+            async with _loop_lock(_call_control_locks):
+                if not original_call_current() or _conference_controller is not physical:
+                    result = {'status': 'failed', 'error': 'original call ended'}
+                else:
+                    for target in targets:
+                        result = await physical.add_participant(target)
+                        if result.get('status') != 'failed' or _state.conference_phase != 'idle':
+                            break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception('Conference request failed; outcome is uncertain')
+            if original_call_current():
+                state.set_conference_phase('uncertain')
+        finally:
+            if result.get('status') == 'active' and original_call_current():
+                # The CLCC monitor may have observed a departure or uncertainty
+                # before the 200 ms controller watch has seen the merge.
+                phase = state.conference_phase
+                if phase == 'active':
+                    controller._conference_seen_active = True
+                    controller._conference_guarded = True
+                    controller._conference_last_phase = 'active'
+                    await manager.set_conference_mode(True, wake_name=getattr(manager, 'agent_name', None), muted=False)
+                elif phase == 'uncertain':
+                    controller._conference_seen_active = True
+                    controller._conference_guarded = True
+                    controller._conference_last_phase = 'uncertain'
+                elif phase == 'idle' and getattr(manager, '_conference_desired', True):
+                    # The monitor sets idle only after verifying the original
+                    # party is the sole remaining active call.
+                    await manager.set_conference_mode(False)
+                    controller._conference_seen_active = False
+                    controller._conference_guarded = False
+                    controller._conference_last_phase = 'idle'
+            # Uncertain outcomes remain gated. A definite failure returns to the
+            # ordinary conversation only when the original call is still active.
+            if (result.get('status') in {'failed', 'unsupported'}
+                    and _state.conference_phase == 'idle'
+                    and original_call_current() and _state.call_state == CallState.ACTIVE):
+                await manager.set_conference_mode(False)
+            if original_call_current():
+                controller.status['conference'] = {
+                    'status': result.get('status', 'uncertain'),
+                    **({'error': result['error']} if result.get('error') else {}),
+                }
+
+    _conference_request_identity = (getattr(state, 'connection_generation', None), call_generation, call_id)
+    _conference_request_task = asyncio.create_task(run(), name=f'hfp-conference-{call_id}')
+    controller.status['conference'] = {'status': 'pending'}
+    return {'status': 'pending', 'message': 'Calling the configured owner or admin; the conference is not yet confirmed.'}
+
+
+@mcp.tool()
 async def start_live_ai_call(
     session_id: str = "active-call",
     initial_context: str | None = None,
@@ -3575,14 +3712,14 @@ def _create_phone_controller(routing):
         if mode == "classic":
             return ClassicVoice(controller, acquire=acquire_classic,
                 release=release_audio_stream, clear=clear_audio_playback)
-        _gemini_allowed_tools = frozenset({"end_call", "phone_status"})
+        _gemini_allowed_tools = frozenset({"end_call", "phone_status", "request_conference"})
         if controller.delegation_available:
             _gemini_allowed_tools |= {"ask_hermes"}
         policy = controller.config.policies[controller.route.policy]
         if policy.admin:
             _gemini_allowed_tools |= {"owner_call_lookup"}
         if policy.notes_only:
-            _gemini_allowed_tools = frozenset({"phone_notes", "end_call", "phone_status"})
+            _gemini_allowed_tools = frozenset({"phone_notes", "end_call", "phone_status", "request_conference"})
         elif policy.allows("hfp_caller_read"):
             _gemini_allowed_tools |= {"phone_notes"}
         if controller.conversation:
@@ -3607,11 +3744,19 @@ def _create_phone_controller(routing):
             hangup=routed_hangup, release_stream=release_audio_stream,
             allowed_tools=_gemini_allowed_tools, request_handler=controller.delegate,
             full_transcripts_enabled=bool(controller.conversation or (_runtime_config and _runtime_config.full_transcripts)),
-            transcript_sink=controller.conversation.capture if controller.conversation else _persist_transcript,
+            transcript_sink=controller.capture_transcript,
             memory_sink=controller.capture_memory if controller.memory_capture else None,
             context_provider=(controller.conversation.context if controller.conversation else
                               notes_context if "phone_notes" in _gemini_allowed_tools else None),
-            context_ready=controller.conversation.voice_ready if controller.conversation else None)
+            context_ready=controller.conversation.voice_ready if controller.conversation else None,
+            agent_name=controller.capabilities.get('assistant_name'))
+        # This is checked at the actual audio write, not only by the controller's
+        # periodic watcher, so an uncertain CLCC transition fails closed.
+        gate_manager = _gemini_live_manager
+        _gemini_live_manager.conference_output_allowed = lambda: (
+            _state.call_id == routed_call_id and _state.call_state == CallState.ACTIVE
+            and ((_state.conference_phase == 'active' and gate_manager._conference_mode)
+                 or (_state.conference_phase == 'idle' and not gate_manager._conference_mode)))
         _gemini_live_manager.call_direction = controller.snapshot().get('call', {}).get('direction')
         _gemini_live_manager.call_purpose = controller.call_brief()
         if controller.callback_source():
@@ -3619,8 +3764,12 @@ def _create_phone_controller(routing):
             _gemini_live_manager._allowed_tools |= {'request_callback'}
         if controller.snapshot().get('call', {}).get('direction') == 'outgoing':
             from .audio.opening import outgoing_opening
-            _gemini_live_manager.outgoing_opening = outgoing_opening(
-                os.getenv('HFP_GEMINI_OUTGOING_GREETING', 'spoken'))
+            mode = os.getenv('HFP_GEMINI_OUTGOING_GREETING', 'spoken').strip().lower()
+            # The cached spoken clip says Hermes. Custom profiles get a cue
+            # and the provider introduces their own name after the first hello.
+            if mode == 'spoken' and _gemini_live_manager.agent_name.casefold() != 'hermes':
+                mode = 'chime'
+            _gemini_live_manager.outgoing_opening = outgoing_opening(mode)
         return GeminiVoice(_gemini_live_manager)
 
     def timing(call_id, stage, detail):
@@ -3629,6 +3778,7 @@ def _create_phone_controller(routing):
 
     return PhoneController(routing, snapshot=_state.versioned_snapshot,
                            answer=answer, end=end, make_voice=voice, connect=connect,
+                           conference=request_owner_conference,
                            call_ready=call_ready,
                            transcript_sink=_persist_transcript, timing_sink=timing, ledger=_request_ledger,
                            full_transcripts=bool(_runtime_config and _runtime_config.full_transcripts))
@@ -3725,6 +3875,7 @@ def create_http_app(
         audio_server=lambda: _audio_stream_server,
         transcript=get_call_transcript, transcripts=list_call_transcripts,
         start_call=start_phone_call,
+        conference=request_owner_conference,
         callbacks=lambda: _callback_scheduler,
     )
     app.router.routes.extend(control_routes(config, runtime))

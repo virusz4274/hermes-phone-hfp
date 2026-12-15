@@ -88,6 +88,220 @@ def test_gemini_live_availability_disabled(monkeypatch):
     assert gemini_live.availability()["reason"] == "disabled"
 
 
+def test_gemini_four_live_default_and_override(monkeypatch):
+    monkeypatch.delenv("HFP_GEMINI_LIVE_MODEL", raising=False)
+    assert gemini_live.gemini_live_model() == "gemini-4-live"
+    monkeypatch.setenv("HFP_GEMINI_LIVE_MODEL", "gemini-3.8-live")
+    assert gemini_live.gemini_live_model() == "gemini-3.8-live"
+
+
+async def test_conference_wake_requires_direct_address_and_request(monkeypatch):
+    async def ok(*_args):
+        return {"ok": True}
+
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok)
+    await manager.set_conference_mode(True, wake_name="Atlas")
+    for text in ("I spoke to Atlas about it", "Hey Atlas", "Is Atlas available?"):
+        manager._reset_conference_turn()
+        manager._observe_conference_transcription(types.SimpleNamespace(text=text, finished=True))
+        assert not manager._conference_authorized
+    manager._reset_conference_turn()
+    manager._observe_conference_transcription(types.SimpleNamespace(text="Hey At", finished=False))
+    manager._observe_conference_transcription(types.SimpleNamespace(text="Hey Atlas, what's the time?", finished=True))
+    assert manager._conference_authorized
+    manager._observe_conference_transcription(types.SimpleNamespace(text="What about tomorrow?", finished=True))
+    assert not manager._conference_authorized
+    monkeypatch.setenv("HFP_CONFERENCE_WAKE_NAME", "Nova")
+    await manager.set_conference_mode(True, wake_name="Atlas", muted=True)
+    assert manager._conference_wake_name == "Atlas"
+    assert manager._conference_muted
+
+
+async def test_conference_transcription_can_be_ephemeral(monkeypatch):
+    async def ok(*_args):
+        return {"ok": True}
+
+    monkeypatch.setenv("HFP_GEMINI_INPUT_TRANSCRIPTION", "false")
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok, full_transcripts_enabled=True)
+    await manager.set_conference_mode(True)
+    manager._handle_transcriptions(types.SimpleNamespace(input_transcription=types.SimpleNamespace(text="Hey Hermes, what time is it?", finished=True)))
+    assert manager._conference_authorized
+    assert not manager._transcripts
+    config = gemini_live._live_config("", None, set(), conference_name="Hermes")
+    assert config["input_audio_transcription"] == {}
+
+
+async def test_conference_transcript_does_not_feed_caller_memory():
+    async def ok(*_args):
+        return {"ok": True}
+    memory = []
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok,
+                                           memory_sink=memory.append, full_transcripts_enabled=True,
+                                           allowed_tools={"phone_notes"})
+    manager._session_id = "shared-call"
+    await manager.set_conference_mode(True)
+    manager._handle_transcriptions(types.SimpleNamespace(input_transcription=types.SimpleNamespace(text="My address is a secret", finished=True)))
+    assert memory == []
+    assert manager.consume_summary_candidate("shared-call") is None
+    events = manager.get_call_transcript("shared-call")["events"]
+    assert events[0]["metadata"]["shared_conference"] is True
+
+
+async def test_conference_denies_tools_even_when_addressed():
+    async def ok(*_args):
+        return {"ok": True}
+
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok)
+    await manager.set_conference_mode(True)
+    manager._conference_authorized = True
+    sent = []
+    async def send(*args):
+        sent.append(args)
+    manager._send_function_response = send
+    response = types.SimpleNamespace(tool_call=types.SimpleNamespace(function_calls=[types.SimpleNamespace(id="1", name="ask_hermes", args={})]))
+    await manager._handle_tool_calls(response)
+    assert sent[0][2]["status"] == "error"
+    assert manager._requests.empty()
+
+
+@pytest.mark.parametrize("first_text,final_text,muted", [
+    ("We were", "We were talking about Hermes", False),
+    ("Hey Her", "Hey Hermes, what time is it?", False),
+    ("Hey Her", "Hey Hermes, what time is it?", True),
+    (None, "Hey Hermes, what time is it?", False),
+])
+async def test_conference_receiver_never_plays_observer_audio(first_text, final_text, muted):
+    async def ok(*_args):
+        return {"ok": True}
+
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok)
+    await manager.set_conference_mode(True, muted=muted)
+    def event(**content):
+        return types.SimpleNamespace(server_content=types.SimpleNamespace(**content))
+    transcript = lambda text, final: types.SimpleNamespace(text=text, finished=final)
+    audio = types.SimpleNamespace(inline_data=types.SimpleNamespace(data=b"\x01\x00" * 480, mime_type="audio/pcm"))
+    messages = []
+    if first_text:
+        messages.append(event(input_transcription=transcript(first_text, False)))
+    messages.append(event(model_turn=types.SimpleNamespace(parts=[audio])))
+    messages.append(event(input_transcription=transcript(final_text, True), generation_complete=True, turn_complete=True))
+    messages[-1].go_away = types.SimpleNamespace(time_left="0s")
+    class FakeSession:
+        async def receive(self):
+            for message in messages:
+                yield message
+    with pytest.raises(gemini_live._ReconnectRequested):
+        await manager._gemini_receiver(FakeSession())
+    assert manager._playback_queue.qsize() == 0
+
+
+@pytest.mark.parametrize("transcription_enabled", [True, False])
+async def test_conference_response_uses_isolated_session_and_shared_context(monkeypatch, transcription_enabled):
+    async def ok(*_args):
+        return {"ok": True}
+    monkeypatch.setenv("HFP_GEMINI_OUTPUT_TRANSCRIPTION", "true" if transcription_enabled else "false")
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok, full_transcripts_enabled=True)
+    manager._session_id = "call-1"
+    await manager.set_conference_mode(True)
+    seen = {}
+    audio = types.SimpleNamespace(inline_data=types.SimpleNamespace(data=b"\x01\x00" * 480, mime_type="audio/pcm"))
+    class Session:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            return False
+        async def send_realtime_input(self, **kwargs):
+            seen.update(kwargs)
+        async def receive(self):
+            yield types.SimpleNamespace(server_content=types.SimpleNamespace(model_turn=types.SimpleNamespace(parts=[audio]), generation_complete=True))
+            yield types.SimpleNamespace(server_content=types.SimpleNamespace(output_transcription=types.SimpleNamespace(text="The meeting is tomorrow.", finished=True), turn_complete=True))
+    class Live:
+        def connect(self, *, model, config):
+            seen.update(model=model, config=config)
+            return Session()
+    manager._conference_client = types.SimpleNamespace(aio=types.SimpleNamespace(live=Live()))
+    manager._observe_conference_transcription(types.SimpleNamespace(text="We have a meeting tomorrow.", finished=True))
+    manager._observe_conference_transcription(types.SimpleNamespace(text="Hey Hermes, what day is the meeting?", finished=True))
+    task = manager._conference_reply_task
+    await task
+    assert seen["model"] == "gemini-4-live"
+    assert "tools" not in seen["config"]
+    assert "We have a meeting tomorrow" in seen["text"]
+    assert "what day is the meeting" in seen["text"]
+    assert manager._playback_queue.qsize() > 0
+    assert bool(manager.get_call_transcript("call-1")["events"]) is transcription_enabled
+
+
+async def test_conference_queued_audio_drops_if_phone_state_becomes_uncertain():
+    async def ok(*_args):
+        return {"ok": True}
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok)
+    await manager.set_conference_mode(True)
+    manager._enqueue_playback_pcm(b"a" * gemini_live.HFP_FRAME_BYTES)
+    manager.conference_output_allowed = lambda: False
+    class Socket:
+        async def send_bytes(self, pcm):
+            pytest.fail("uncertain conference leaked audio")
+    assert not await manager._send_playback_bytes(Socket(), manager._playback_epoch, b"a")
+    assert manager._playback_queue.empty()
+
+
+async def test_conference_finalizes_missing_finished_after_quiet_and_deduplicates(monkeypatch):
+    async def ok(*_args):
+        return {"ok": True}
+    monkeypatch.setattr(gemini_live, "CONFERENCE_TRANSCRIPT_SETTLE_SECONDS", 0.02)
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok)
+    await manager.set_conference_mode(True)
+    manager._conference_client = object()
+    calls = []
+    async def answer(utterance, context, generation):
+        calls.append((utterance, context))
+    manager._answer_conference_request = answer
+    tx = types.SimpleNamespace(text="Hey Hermes, what time is it?", finished=None)
+    manager._observe_conference_transcription(tx)
+    await asyncio.sleep(0.05)
+    assert len(calls) == 1
+    manager._observe_conference_transcription(types.SimpleNamespace(text=tx.text, finished=True))
+    await asyncio.sleep(0)
+    assert len(calls) == 1
+
+
+async def test_unexpected_shared_state_denies_tool_before_handler():
+    async def ok(*_args):
+        return {"ok": True}
+    manager = gemini_live.GeminiLiveManager(ensure_stream=ok, clear_playback=ok, hangup=ok)
+    manager.conference_output_allowed = lambda: False
+    sent = []
+    async def send(*args):
+        sent.append(args)
+    manager._send_function_response = send
+    response = types.SimpleNamespace(tool_call=types.SimpleNamespace(function_calls=[types.SimpleNamespace(id="shared", name="ask_hermes", args={})]))
+    await manager._handle_tool_calls(response)
+    assert sent[0][2]["status"] == "error"
+    assert manager._requests.empty()
+
+
+async def test_unexpected_shared_state_blocks_literal_hangup_and_caller_summary():
+    hangups = []
+    memory = []
+    async def ok(*_args):
+        return {"ok": True}
+    async def hangup(*_args):
+        hangups.append(True)
+    manager = gemini_live.GeminiLiveManager(
+        ensure_stream=ok, clear_playback=ok, hangup=hangup,
+        allowed_tools={"end_call"}, memory_sink=memory.append, full_transcripts_enabled=True,
+    )
+    manager._session_id = "call-1"
+    manager.conference_output_allowed = lambda: False
+    manager.add_transcript("input", "Hang up now")
+    await asyncio.sleep(0)
+    assert hangups == []
+    assert memory == []
+    assert manager.consume_summary_candidate("call-1") is None
+    assert manager.get_call_transcript("call-1")["events"][0]["metadata"]["shared_conference"]
+
+
 def test_gemini_tools_absent_when_disabled():
     tools = _server_tool_names({})
 

@@ -135,6 +135,7 @@ for configuration-preserving updates, revision guards and removal.
 | `hfp-mcp status` | Readable installation, mode, audio, phone and work observations, with next actions; `--json` for automation |
 | `hfp-mcp doctor` | Detailed prerequisite checks; supports `--offline`, `--json` and `--hermes-home` |
 | `hfp-mcp enroll` | Open phone enrollment, then save the selected phone |
+| `hfp-mcp unenroll` | Remove the selected handset's Bluetooth bond and clear its HFP selection |
 | `hfp-mcp disable` | Stop HFP, pause owned phone work, restore normal Bluetooth audio and keep saved data |
 | `hfp-mcp enable` | Reclaim HFP and resume only unchanged, authorized future work paused by this CLI |
 | `hfp-mcp restart` | Restart an enabled daemon after configuration changes |
@@ -283,6 +284,7 @@ Run on the Linux host to manage routing, health, and phone enrollment:
 - `hfp-mcp caller inspect` / `forget`: Review or clear stored notes for a given caller.
 - `hfp-mcp transcript list` / `show`: View or export retained call transcripts.
 - `hfp-mcp enroll`: Pair a handset on the Pi through the daemon's Bluetooth agent, save its MAC, and restart the daemon. See [pairing and replacing a phone](docs/install.md#pair-a-phone) for the phone-side steps.
+- `hfp-mcp unenroll`: Remove the selected handset's Bluetooth pairing and clear its HFP selection when no call is active.
 - `hfp-mcp-server --transport stdio`: Stdio proxy to the running daemon for local MCP clients.
 
 Calendar, booking, and custom business workflows are supplied by standard Hermes skills and integrations. Restricted callers only have access to tools that enforce caller ownership; see the [registration contract](docs/phone-routing.md#integrations).

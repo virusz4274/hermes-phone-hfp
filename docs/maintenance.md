@@ -16,6 +16,7 @@ changes request `sudo` access.
 | `hfp-mcp status [--json]` | Observe installation, mode, service, audio and phone state within a five-second budget |
 | `hfp-mcp doctor [--offline]` | Check configuration, prerequisites, authentication and capabilities |
 | `hfp-mcp enroll` | Open a bounded pairing window and select a handset |
+| `hfp-mcp unenroll` | Remove the selected handset's bond and clear its HFP selection while idle |
 | `hfp-mcp disable [--check]` | Pause owned future work, stop/disable HFP and restore normal Bluetooth audio; keep data |
 | `hfp-mcp enable [--check]` | Restore HFP audio ownership and service; resume only eligible jobs paused by this installation |
 | `hfp-mcp restart [--check]` | Restart an enabled, idle daemon after configuration changes |

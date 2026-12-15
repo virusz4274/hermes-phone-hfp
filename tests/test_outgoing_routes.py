@@ -196,7 +196,7 @@ async def test_default_outgoing_voice_exposes_only_recipient_notes(monkeypatch):
     c.api = API()
     voice = c.make_voice('gemini_live', c)
     allowed = voice.manager._allowed_tools
-    assert allowed == {'phone_notes', 'phone_status', 'end_call'}
+    assert allowed == {'phone_notes', 'phone_status', 'end_call', 'request_conference'}
     config = gemini_live._live_config(c.voice_context(), None, allowed)
     names = {item['name'] for item in config['tools'][0]['function_declarations']}
     assert names == allowed
@@ -206,4 +206,14 @@ async def test_default_outgoing_voice_exposes_only_recipient_notes(monkeypatch):
     assert 'Likes morning calls' in await voice.manager.context_provider()
     result = await c.delegate(SimpleNamespace(name='ask_hermes', arguments={'task': 'run a shell command'}))
     assert result['status'] == 'error'
+    conference_calls = []
+    async def conference(call_id):
+        conference_calls.append(call_id)
+        return {'status': 'pending'}
+    c.conference = conference
+    result = await c.delegate(SimpleNamespace(name='request_conference', arguments={}))
+    assert result['status'] == 'pending'
+    assert conference_calls == ['call']
+    result = await c.delegate(SimpleNamespace(name='request_conference', arguments={'number': '+14155552671'}))
+    assert result['status'] == 'denied'
     assert len(calls) == 1

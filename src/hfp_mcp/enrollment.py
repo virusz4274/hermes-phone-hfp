@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import fcntl
+from contextlib import contextmanager
 import stat
 import tempfile
 import time
@@ -21,6 +23,31 @@ from .security import xdg_runtime_path
 
 def gate_path() -> Path:
     return xdg_runtime_path("enrollment.json")
+
+
+@contextmanager
+def phone_configuration_lock():
+    """Serialize enrollment and unenrollment of the single selected handset."""
+    path = xdg_runtime_path("phone-configuration.lock")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = path.parent.stat()
+    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise PermissionError("phone runtime directory must be private and owned by this user")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("phone configuration lock must be private and owned by this user")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("another phone enrollment operation is in progress") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def _atomic_private_write(path: Path, content: str) -> None:
@@ -140,4 +167,26 @@ def set_phone_in_service_env(path: Path, address: str) -> None:
         output.append(line)
     if not replaced:
         output.extend(("", f"{key}={normalized}"))
+    _atomic_private_write(path, "\n".join(output).rstrip() + "\n")
+
+
+def clear_phone_in_service_env(path: Path, *, expected: bytes | None) -> None:
+    """Clear only the selected MAC and suppress any YAML address fallback.
+
+    The caller must hold ``phone_configuration_lock``.  Do not overwrite a
+    configuration changed since the caller inspected the selected phone.
+    """
+    current = path.read_bytes() if path.exists() else None
+    if current != expected:
+        raise RuntimeError("phone configuration changed during unenrollment")
+    text = current.decode("utf-8") if current is not None else ""
+    output = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("export "):
+            stripped = stripped[7:].lstrip()
+        if stripped.startswith("HFP_PHONE_ADDRESS=") or stripped.startswith("HFP_PHONE_DEFAULT_ADDRESS="):
+            continue
+        output.append(line)
+    output.append("HFP_PHONE_ADDRESS=")
     _atomic_private_write(path, "\n".join(output).rstrip() + "\n")

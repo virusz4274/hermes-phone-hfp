@@ -143,6 +143,7 @@ class RuntimeConfig:
     default_region: str = "IN"
     self_number: str | None = None
     owner_number: str | None = None
+    conference_numbers: tuple[str, ...] = ()
     admin_callers: tuple[str, ...] = ()
     trusted_callers: tuple[str, ...] = ()
     blocked_callers: tuple[str, ...] = ()
@@ -218,6 +219,9 @@ class RuntimeConfig:
             "owner_number": env.get(
                 "HFP_PHONE_OWNER_NUMBER", bluetooth.get("owner_number")
             ),
+            "conference_numbers": _csv(env.get(
+                "HFP_PHONE_CONFERENCE_NUMBERS", bluetooth.get("conference_numbers")
+            )),
             "admin_callers": _csv(
                 env.get("HFP_PHONE_ADMIN_CALLERS", bluetooth.get("admin_callers"))
             ),
@@ -269,6 +273,7 @@ class RuntimeConfig:
             normalize_phone_number(self.self_number, self.default_region)
         for number in (
             *((self.owner_number,) if self.owner_number else ()),
+            *self.conference_numbers,
             *self.admin_callers,
             *self.trusted_callers,
             *self.blocked_callers,

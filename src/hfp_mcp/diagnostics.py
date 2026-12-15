@@ -19,14 +19,18 @@ from pathlib import Path
 from typing import Sequence
 
 from .config import HFP_AG_UUID
-from .config_paths import environment_path
+from .config_paths import environment_path, routing_path
 from .enrollment import (
+    clear_phone_in_service_env,
     close_gate,
     enrollment_candidate,
     open_gate,
+    phone_configuration_lock,
     set_phone_in_service_env,
 )
-from .settings import RuntimeConfig
+from .contracts import validate_mac
+from .management_gate import ManagementDisabled, exclusive_admission, require_enabled
+from .settings import RuntimeConfig, service_environment
 from .cli_parser import ControlResponseError, build_parser
 
 
@@ -329,6 +333,15 @@ def enroll_main(argv: Sequence[str] | None = None) -> int:
 def _enroll(args, *, parser) -> int:
     if args.timeout < 30 or args.timeout > 600:
         parser.error("--timeout must be between 30 and 600 seconds")
+    try:
+        with phone_configuration_lock():
+            return _enroll_locked(args)
+    except (OSError, RuntimeError):
+        print("Another phone enrollment operation is in progress or its lock is unavailable.", file=sys.stderr)
+        return 1
+
+
+def _enroll_locked(args) -> int:
     env_path = environment_path()
     if not shutil.which("bluetoothctl"):
         print("bluetoothctl is not installed", file=sys.stderr)
@@ -394,6 +407,178 @@ def _enroll(args, *, parser) -> int:
     return 0
 
 
+def _paired_addresses_for_unenroll() -> set[str]:
+    ok, detail = _command_ok("bluetoothctl", "devices", "Paired")
+    if not ok:
+        raise RuntimeError("Cannot inspect Bluetooth pairings")
+    result = set()
+    for line in detail.splitlines():
+        parts = line.split(maxsplit=2)
+        if len(parts) < 2 or parts[0] != "Device":
+            raise RuntimeError("Cannot verify Bluetooth pairings")
+        try:
+            result.add(validate_mac(parts[1]))
+        except ValueError:
+            raise RuntimeError("Cannot verify Bluetooth pairings") from None
+    return result
+
+
+def _idle_phone_snapshot(expected_address: str | None, expected_adapter: str | None = None) -> dict:
+    from .phone_cli import control
+    try:
+        state = control("/v1/state", timeout=5)
+        call = state["call"]
+        connection = state["connection"]
+        if not isinstance(call, dict) or not isinstance(connection, dict):
+            raise ValueError
+        if call.get("state") != "idle" or call.get("id"):
+            raise RuntimeError("The phone has an active or incoming call; finish it before unenrolling")
+        connection_state = connection.get("state")
+        if connection_state not in {"connected", "disconnected"}:
+            raise RuntimeError("Phone connection state is changing; retry when it is idle")
+        if "configured_device_address" not in connection:
+            raise RuntimeError("The running daemon cannot verify its configured handset; update the daemon before unenrolling")
+        if "configured_adapter_address" not in connection:
+            raise RuntimeError("The running daemon cannot verify its configured Bluetooth adapter; update it before unenrolling")
+        adapter = connection["configured_adapter_address"]
+        if (validate_mac(str(adapter)) if adapter else None) != (validate_mac(expected_adapter) if expected_adapter else None):
+            raise RuntimeError("The running daemon's adapter selection differs from the configuration; restart it before unenrolling")
+        configured = connection["configured_device_address"]
+        if (validate_mac(str(configured)) if configured else None) != expected_address:
+            raise RuntimeError("The running daemon's handset selection differs from the configuration; restart it before unenrolling")
+        actual = connection.get("device_address")
+        if connection_state == "connected" and not actual:
+            raise RuntimeError("Cannot verify the connected phone's identity")
+        if actual and validate_mac(str(actual)) != expected_address:
+            raise RuntimeError("The connected phone does not match the configured handset")
+        if (not isinstance(state.get("server_instance_id"), str) or type(call.get("generation")) is not int
+                or type(connection.get("generation")) is not int):
+            raise ValueError
+        return state
+    except RuntimeError:
+        raise
+    except Exception:
+        raise RuntimeError("Cannot verify the daemon's call state; ensure the service is running and retry") from None
+
+
+def unenroll_main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    parser.parse_args(["unenroll", *(sys.argv[1:] if argv is None else argv)])
+    return _unenroll()
+
+
+def _verify_local_service(config: RuntimeConfig, env_path: Path) -> None:
+    """Do not use a remote or differently configured daemon to unpair local hardware."""
+    base = config.daemon_url or f"http://127.0.0.1:{config.port}"
+    parsed = urlsplit(base)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError("Unenrollment requires a local daemon endpoint")
+    ok, files = _command_ok("systemctl", "--user", "show", "hfp-mcp.service", "--property=EnvironmentFiles", "--value")
+    expected = str(env_path.absolute())
+    if not ok or files not in {f"{expected} (ignore_errors=yes)", f"{expected} (ignore_errors=no)"}:
+        raise RuntimeError("Cannot verify the running service's environment file; inspect hfp-mcp.service")
+    ok, direct = _command_ok("systemctl", "--user", "show", "hfp-mcp.service", "--property=Environment", "--value")
+    if not ok:
+        raise RuntimeError("Cannot verify the running service's environment")
+    import shlex
+    try:
+        assignments = shlex.split(direct)
+    except ValueError:
+        raise RuntimeError("Cannot verify the running service's environment") from None
+    relevant = {"HFP_PHONE_ADDRESS", "HFP_ADAPTER_ADDRESS", "HFP_MCP_CONFIG", "HFP_MCP_ENV_FILE", "HFP_MCP_DAEMON_URL", "HFP_MCP_HOST", "HFP_MCP_PORT", "HFP_PHONE_MCP_URL"}
+    if any(item.partition("=")[0] in relevant for item in assignments):
+        raise RuntimeError("The service has direct HFP configuration overrides; remove the handset manually after checking its configuration")
+
+
+def _verify_bluetooth_adapter(config: RuntimeConfig, state: dict) -> None:
+    ok, info = _command_ok("bluetoothctl", "show")
+    line = next((line for line in info.splitlines() if line.startswith("Controller ")), "")
+    try:
+        current = validate_mac(line.split()[1]) if ok else ""
+        configured = validate_mac(config.adapter_address) if config.adapter_address else ""
+        observed = state["connection"].get("adapter_address")
+        observed = validate_mac(observed) if observed else ""
+    except (IndexError, ValueError, KeyError, TypeError):
+        raise RuntimeError("Cannot verify the Bluetooth adapter") from None
+    if not current or (configured and current != configured) or (observed and current != observed):
+        raise RuntimeError("The default Bluetooth adapter does not match the HFP adapter")
+    if not configured and not observed:
+        ok, devices = _command_ok("bluetoothctl", "list")
+        controllers = [line for line in devices.splitlines() if line.startswith("Controller ")]
+        if not ok or len(controllers) != 1:
+            raise RuntimeError("Cannot identify the HFP adapter; configure HFP_ADAPTER_ADDRESS and retry")
+
+
+def _unenroll() -> int:
+    """Forget only the selected handset after verifying the daemon is idle."""
+    try:
+        overrides = {"HFP_PHONE_ADDRESS", "HFP_ADAPTER_ADDRESS", "HFP_MCP_CONFIG", "HFP_MCP_ENV_FILE", "HFP_MCP_DAEMON_URL", "HFP_MCP_HOST", "HFP_MCP_PORT", "HFP_PHONE_MCP_URL"}
+        if any(name in os.environ for name in overrides):
+            raise RuntimeError("HFP configuration is overridden in this shell; unset the HFP overrides before unenrolling")
+        if not shutil.which("bluetoothctl"):
+            raise RuntimeError("bluetoothctl is not installed")
+        with phone_configuration_lock(), exclusive_admission():
+            require_enabled()
+            config = RuntimeConfig.load()
+            selected = validate_mac(config.device_address) if config.device_address else None
+            env_path = environment_path()
+            original_env = env_path.read_bytes() if env_path.exists() else None
+            route_path = routing_path(service_environment())
+            original_route = route_path.read_bytes() if route_path.exists() else None
+            service_ok, _ = _command_ok("systemctl", "--user", "is-active", "hfp-mcp.service")
+            if not service_ok:
+                if selected is None:
+                    print("No phone is currently enrolled.")
+                    return 0
+                raise RuntimeError("hfp-mcp.service must be running to verify that the phone is idle")
+            _verify_local_service(config, env_path)
+            first = _idle_phone_snapshot(selected, config.adapter_address)
+            if selected is None:
+                print("No phone is currently enrolled.")
+                return 0
+            _verify_bluetooth_adapter(config, first)
+            paired = _paired_addresses_for_unenroll()
+            # Enrollment and managed call admission are locked, but external
+            # configuration edits and incoming calls can occur independently.
+            if (env_path.read_bytes() if env_path.exists() else None) != original_env:
+                raise RuntimeError("Phone configuration changed; retry unenrollment")
+            if (route_path.read_bytes() if route_path.exists() else None) != original_route:
+                raise RuntimeError("Phone routing configuration changed; retry unenrollment")
+            if validate_mac(RuntimeConfig.load().device_address or "") != selected:
+                raise RuntimeError("The selected handset changed; retry unenrollment")
+            last = _idle_phone_snapshot(selected, config.adapter_address)
+            if (first["server_instance_id"] != last["server_instance_id"]
+                    or first["call"]["generation"] != last["call"]["generation"]
+                    or first["connection"]["generation"] != last["connection"]["generation"]):
+                raise RuntimeError("Phone state changed during unenrollment; retry")
+            _verify_bluetooth_adapter(config, last)
+            removed = selected not in paired
+            if not removed:
+                _command_ok("bluetoothctl", "remove", selected)
+                try:
+                    _verify_bluetooth_adapter(config, last)
+                    removed = selected not in _paired_addresses_for_unenroll()
+                except RuntimeError:
+                    raise RuntimeError("Bluetooth removal could not be verified; phone configuration was not changed") from None
+                if not removed:
+                    raise RuntimeError("Bluetooth did not remove the selected phone; phone configuration was not changed")
+            try:
+                if (route_path.read_bytes() if route_path.exists() else None) != original_route:
+                    raise RuntimeError("Phone routing configuration changed")
+                clear_phone_in_service_env(env_path, expected=original_env)
+            except (OSError, UnicodeError, RuntimeError):
+                raise RuntimeError(f"Bluetooth pairing for {selected} was removed, but phone configuration could not be cleared; inspect the selection before retrying") from None
+            restarted, _ = _command_ok("systemctl", "--user", "restart", "hfp-mcp.service")
+            if not restarted:
+                raise RuntimeError("Bluetooth pairing and phone selection were removed, but the daemon could not restart; restart hfp-mcp.service manually")
+        print(f"Removed the enrolled phone {selected} and cleared its selection. Other paired devices are unchanged.")
+        print("The handset SIM self-number remains configured; update it before enrolling a different handset.")
+        return 0
+    except (RuntimeError, ManagementDisabled, OSError, ValueError) as exc:
+        print(f"hfp-mcp unenroll: {exc}", file=sys.stderr)
+        return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
@@ -404,6 +589,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _wait_live(args, parser=parser)
         if args.command == "enroll":
             return _enroll(args, parser=parser)
+        if args.command == "unenroll":
+            return _unenroll()
         from .phone_cli import execute
         return execute(args, parser=parser)
     except KeyboardInterrupt:

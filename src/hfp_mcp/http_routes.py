@@ -27,6 +27,7 @@ class HttpRuntime:
     transcripts: Callable
     start_call: Callable
     callbacks: Callable = lambda: None
+    conference: Callable | None = None
 
 
 def control_routes(config: RuntimeConfig, runtime: HttpRuntime):
@@ -52,7 +53,10 @@ def control_routes(config: RuntimeConfig, runtime: HttpRuntime):
 
     async def _state_endpoint(_request):
         runtime.sync_state()
-        return JSONResponse(runtime.state.versioned_snapshot())
+        snapshot = runtime.state.versioned_snapshot()
+        snapshot["connection"]["configured_device_address"] = config.device_address
+        snapshot["connection"]["configured_adapter_address"] = config.adapter_address
+        return JSONResponse(snapshot)
 
     async def _legacy_status_endpoint(_request):
         runtime.sync_state()
@@ -123,6 +127,15 @@ def control_routes(config: RuntimeConfig, runtime: HttpRuntime):
             if runtime.controller()
             else {"enabled": False}
         )
+        physical = runtime.state.versioned_snapshot().get('call', {}) if runtime.state else {}
+        phase = physical.get('conference_phase', 'unknown')
+        conference = dict(state.get('conference') or {})
+        if phase not in {'idle', 'unknown'}:
+            conference['status'] = phase
+        elif conference.get('status') == 'active':
+            conference['status'] = 'ended'
+        conference['phase'] = phase
+        state['conference'] = conference
         state["native_phone_tasks"] = await _gateway_phone_tasks("owner_status")
         scheduler = runtime.callbacks()
         state["scheduled_callbacks"] = scheduler.list(include_terminal=False) if scheduler else []
@@ -256,6 +269,18 @@ def control_routes(config: RuntimeConfig, runtime: HttpRuntime):
                 body["number"], body["request_id"], purpose,
             )
         )
+
+    async def _phone_conference(request):
+        try:
+            body = await request.json()
+            if (not isinstance(body, dict) or set(body) != {'call_id'}
+                    or not isinstance(body['call_id'], str) or not body['call_id']):
+                raise ValueError('call_id is required')
+        except (TypeError, ValueError):
+            return JSONResponse({'error': 'call_id is required'}, status_code=400)
+        if runtime.conference is None:
+            return JSONResponse({'status': 'unavailable'})
+        return JSONResponse(await runtime.conference(body['call_id']))
 
     async def _caller_notes(request):
         from .hermes_api import HermesAPI
@@ -397,6 +422,7 @@ def control_routes(config: RuntimeConfig, runtime: HttpRuntime):
         Route("/v1/phone/transcripts", _transcripts, methods=["GET"]),
         Route("/v1/phone/transcripts/calls", _transcript_calls, methods=["GET"]),
         Route("/v1/phone/calls", _phone_start, methods=["POST"]),
+        Route("/v1/phone/conference", _phone_conference, methods=["POST"]),
         Route('/v1/phone/workflow-call', _workflow_start, methods=['POST']),
         Route('/v1/phone/workflow-outcome/{attempt_id}', _workflow_outcome, methods=['GET']),
         Route("/v1/phone/callbacks", _phone_callbacks, methods=["GET", "POST"]),

@@ -11,6 +11,8 @@ def test_unified_http_control_requires_bearer_and_exposes_versioned_state(tmp_pa
             "HFP_MCP_HOST": "127.0.0.1",
             "HFP_MCP_TOKEN_FILE": str(tmp_path / "token"),
             "HFP_MCP_DATABASE": str(tmp_path / "calls.db"),
+            "HFP_PHONE_ADDRESS": "AA:BB:CC:DD:EE:FF",
+            "HFP_ADAPTER_ADDRESS": "11:22:33:44:55:66",
         }
     )
     token = "c" * 48
@@ -33,6 +35,8 @@ def test_unified_http_control_requires_bearer_and_exposes_versioned_state(tmp_pa
         assert state.status_code == 200
         assert state.json()["schema_version"] == "hfp.v1"
         assert isinstance(state.json()["connection"], dict)
+        assert state.json()["connection"]["configured_device_address"] == "AA:BB:CC:DD:EE:FF"
+        assert state.json()["connection"]["configured_adapter_address"] == "11:22:33:44:55:66"
         assert client.get(
             "/status",
             headers={"Authorization": f"Bearer {token}"},

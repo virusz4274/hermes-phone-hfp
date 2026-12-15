@@ -37,9 +37,7 @@ HF_FEATURE_ENHANCED_CALL_STATUS = 1 << 5
 HF_FEATURE_ENHANCED_CALL_CONTROL = 1 << 6
 HF_FEATURE_CODEC_NEGOTIATION = 1 << 7
 
-# Caller ID and enhanced call status are implemented.  Remote volume, codec
-# negotiation, and three-way commands are not advertised until end-to-end
-# implementations exist.
+# Caller ID, three-way calling, and enhanced call status are implemented.
 HF_BRSF_FEATURES = HFP_HF_BRSF_FEATURES
 
 # AT+BRSF Audio Gateway feature bits use a different mapping.
@@ -151,12 +149,18 @@ class HFPHandshaker:
                 self._hf_features & HF_FEATURE_THREE_WAY
                 and remote_features & AG_FEATURE_THREE_WAY
             ):
-                await self._broker.execute(
+                chld_tx = await self._broker.execute(
                     CMD_CHLD_LIST,
                     expected_prefixes=("+CHLD",),
                     timeout=self._timeout,
                     event_queue=queue,
                 )
+                chld = chld_tx.first("+CHLD")
+                assert chld is not None
+                operations = frozenset(item.strip().lower() for item in chld.payload.strip().strip("()").split(",") if item.strip())
+                self._ensure_current_generation()
+                with self._state._lock:
+                    self._state.chld_operations = operations
 
             if self._hf_features & HF_FEATURE_CLI_PRESENTATION:
                 await self._broker.execute(

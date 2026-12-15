@@ -112,10 +112,10 @@ async def test_handshake_error_on_at_error():
 
 
 @pytest.mark.asyncio
-async def test_default_features_do_not_query_chld():
+async def test_chld_not_queried_if_remote_does_not_support_three_way():
     state = await _setup_state()
     received: list[str] = []
-    script = _script(remote_features=1)
+    script = _script(remote_features=0)
     handshaker = HFPHandshaker(state, timeout=2.0)
     await asyncio.gather(
         handshaker.run(),
@@ -148,6 +148,7 @@ async def test_chld_is_queried_only_when_both_roles_advertise_three_way():
         _mock_phone(state, script, received=received),
     )
     assert any("CHLD" in command for command in received)
+    assert state.chld_operations == frozenset({"0", "1", "1x", "2", "2x", "3"})
 
 
 @pytest.mark.asyncio
