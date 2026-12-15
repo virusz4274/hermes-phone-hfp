@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 from .caller_context import CallerStore
 from .contracts import normalize_phone_number
+from .management_gate import storage_access
 from .routing import _NAME, RoutingConfig
 from .settings import RuntimeConfig
 from .cli_parser import ControlResponseError, build_parser
@@ -97,20 +98,21 @@ def execute(args, *, parser):
         if not path.exists():
             print(json.dumps({"notes": "", "exists": False}))
             return 0
-        store = CallerStore(path)
-        try:
-            identity = store.caller_id(
-                normalize_phone_number(args.number, RoutingConfig.load().region)
-            )
-            if args.action == "forget":
-                store.forget(args.profile, identity)
-                print(json.dumps({"forgotten": True}))
-            else:
-                print(
-                    json.dumps({"notes": store.read(args.profile, identity)}, indent=2)
+        with storage_access():
+            store = CallerStore(path)
+            try:
+                identity = store.caller_id(
+                    normalize_phone_number(args.number, RoutingConfig.load().region)
                 )
-        finally:
-            store.close()
+                if args.action == "forget":
+                    store.forget(args.profile, identity)
+                    print(json.dumps({"forgotten": True}))
+                else:
+                    print(
+                        json.dumps({"notes": store.read(args.profile, identity)}, indent=2)
+                    )
+            finally:
+                store.close()
     elif args.command == "transcript":
         if args.action == "list":
             result = control("/v1/phone/transcripts/calls")

@@ -21,7 +21,7 @@ from aiohttp import web
 from .caller_context import CallerStore, NoteConflict
 from .contracts import CALLER_BINDING_TTL_SECONDS, normalize_phone_number, validate_call_purpose
 from .routing import RoutingConfig
-from .management_gate import ManagementDisabled, admission, require_enabled
+from .management_gate import ManagementDisabled, admission, require_enabled, require_storage_available
 from .lifecycle_guard import managed_action
 from .hermes_compat import RunIdentityUnavailable, current_run_id
 
@@ -1050,6 +1050,7 @@ class PhoneBridge:
 
 
 def register(ctx):
+    require_storage_available()
     import yaml
     from hermes_constants import get_hermes_home
     from .hermes_compat import require_plugin_context
@@ -1066,6 +1067,7 @@ def register(ctx):
     _BRIDGES.append(bridge)
 
     def wire(app, adapter):
+        require_storage_available()
         bridge.wire(app, adapter)
         if profile == "default" and profile_config.get("gateway", {}).get(
             "multiplex_profiles"

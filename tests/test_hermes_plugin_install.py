@@ -40,6 +40,9 @@ def source(tmp_path):
         shutil.copy2(root / name, tmp_path / name)
     package = tmp_path / "src/hfp_mcp"
     package.mkdir(parents=True)
+    registry = tmp_path / "src/hfp_mcp/upgrades.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('{"format":1,"epoch":1,"steps":[]}')
     (package / "__init__.py").write_text("# bundled package\n")
     (package / "hermes_bridge.py").write_text("def register(ctx): pass\n")
     (package / "phone_workflow_runner.py").write_text("def main(*args): pass\n")
@@ -192,7 +195,8 @@ def test_old_plugin_epoch_refuses_before_changing_data_or_publishing(tmp_path, s
     before_paths = set(home.rglob("*"))
     monkeypatch.setattr(installer, "stage_plugin", lambda *a, **kw: pytest.fail("old data must be refused before staging"))
 
-    with pytest.raises(ValueError, match="clean installation"):
+    expected = "clean installation" if epoch is None or type(epoch) is int and epoch == 0 else "Do not reset"
+    with pytest.raises(ValueError, match=expected):
         installer.install_plugin(home, source)
 
     assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
@@ -271,6 +275,9 @@ def test_pm_publication_includes_clean_install_receipt(tmp_path, monkeypatch):
     staged = tmp_path / "staged"
     staged.mkdir()
 
+    registry = staged / "src/hfp_mcp/upgrades.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('{"format":1,"epoch":1,"steps":[]}')
     REAL_PUBLISH_PLUGIN(tmp_path / "home", staged)
 
     receipt = observed[0]["plugins"]["new_metadata"]["hfp-phone"]

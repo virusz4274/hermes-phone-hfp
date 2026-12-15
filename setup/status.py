@@ -13,7 +13,7 @@ sys.dont_write_bytecode = True
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from setup import runtime
+from setup import runtime, upgrades
 
 
 # Run only in the selected daemon interpreter. Emit observations as they finish,
@@ -102,6 +102,79 @@ def _read_mode():
     return read_state()
 
 
+def _unknown_upgrade():
+    return {"state": "unknown", "next_action": "Run hfp-mcp update --check to inspect upgrade compatibility."}
+
+
+def _local_upgrade(repo, record, state):
+    """Keep local migration progress visible even when the selected Python is broken."""
+    result = upgrades.summary(repo, record, state)
+    operation = (state or {}).get("operation") or {}
+    if operation.get("action") == "update" and operation.get("cancel_backup"):
+        result.pop("operation_id", None)
+        result.update(state="interrupted", next_action="Finish cancelling with hfp-mcp update --cancel-backup.")
+    elif (state or {}).get("upgrade") and result["state"] == "backup_required":
+        result["state"] = "interrupted"
+    elif operation.get("action") == "update" and result["state"] == "current":
+        result.update(state="interrupted", next_action="Retry hfp-mcp update with the original options.")
+    return result
+
+
+def _upgrade_detail(upgrade):
+    detail = upgrade["state"].replace("_", " ")
+    if "from_level" in upgrade:
+        detail += f" (generation {upgrade['epoch']}, migration level {upgrade['from_level']}"
+        if upgrade["from_level"] != upgrade["target_level"]:
+            detail += f" to {upgrade['target_level']}"
+        detail += ")"
+    if upgrade.get("hermes_patch"):
+        detail += f", Hermes patch {upgrade['hermes_patch']}"
+    if upgrade.get("message"):
+        detail += ". " + upgrade["message"]
+    return detail
+
+
+def doctor(repo, argv):
+    """Append the host's upgrade check to the selected wheel's existing diagnostic list."""
+    upgrade = _unknown_upgrade()
+    try:
+        environment, record = runtime.read_installation(repo)
+        try:
+            upgrade = _local_upgrade(repo, record, _read_mode())
+        except (OSError, ValueError, ImportError):
+            pass  # A broken journal must not suppress the runtime's own checks.
+        command = [str(environment / "bin/python"), "-I", "-B", "-m", "hfp_mcp.diagnostics", *argv]
+        if "--json" not in argv:
+            command.append("--json")
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        checks = json.loads(result.stdout)
+        if (result.returncode not in (0, 1) or not isinstance(checks, list) or not checks
+                or any(not isinstance(item, dict)
+                       or any(not isinstance(item.get(k), str) for k in ("name", "status", "detail"))
+                       for item in checks)):
+            raise ValueError("Invalid diagnostic response")
+        code = result.returncode
+    except (OSError, ValueError, subprocess.SubprocessError):
+        checks = [{"name": "runtime", "status": "error",
+                   "detail": "Daemon diagnostics unavailable. Run hfp-mcp status to inspect the installation."}]
+        code = 1
+    severity = "ok" if upgrade["state"] == "current" else "warning"
+    if upgrade["state"] in ("interrupted", "awaiting_backup"):
+        severity, code = "error", 1
+    detail = "Local upgrade " + _upgrade_detail(upgrade)
+    if upgrade.get("next_action"):
+        detail = detail.rstrip(".") + ". " + upgrade["next_action"]
+    fields = {key: upgrade[key] for key in ("state", "next_action", "hermes_patch", "epoch", "from_level", "target_level")
+              if key in upgrade}
+    checks.append({"name": "upgrade", "status": severity, "detail": detail, **fields})
+    if "--json" in argv:
+        print(json.dumps(checks, indent=2))
+    else:
+        for check in checks:
+            print(f"{check['status'].upper():7} {check['name']:18} {check['detail']}")
+    return code
+
+
 def _inspect_audio():
     from setup.host_lifecycle import inspect_host
     return inspect_host(uid=os.getuid())
@@ -166,6 +239,7 @@ def collect_status(repo, *, budget=5.0):
     deadline = time.monotonic() + min(5.0, max(0.0, budget))
     report = {"schema_version": 1,
               "installation": {"state": "unknown", "commit": None, "dirty": None},
+              "upgrade": _unknown_upgrade(),
               "mode": {"state": "unknown", "admissions_closed": None},
               "service": {"state": "unknown", "enabled": None},
               "audio": {"state": "unknown"},
@@ -185,6 +259,7 @@ def collect_status(repo, *, budget=5.0):
     alias = repo / ".venv"
     if not alias.exists() and not alias.is_symlink():
         report["installation"]["state"] = "not-installed"
+        report["upgrade"] = {"state": "not-installed", "next_action": None}
         if state is None and "management_state_unavailable" not in problems:
             report["mode"] = {"state": "not-installed", "admissions_closed": True}
     else:
@@ -196,6 +271,8 @@ def collect_status(repo, *, budget=5.0):
                                           commit=identity["commit"], dirty=identity["dirty"])
             if identity["version"] is not None:
                 report["installation"]["version"] = identity["version"]
+            if "management_state_unavailable" not in problems and deadline - time.monotonic() > 0.3:
+                report["upgrade"] = _local_upgrade(repo, record, state)
             selected_python = environment / "bin/python"
             if not selected_python.is_file():
                 raise ValueError("daemon interpreter missing")
@@ -238,15 +315,20 @@ def collect_status(repo, *, budget=5.0):
                     problems.append(key + "_unavailable")
         elif report["service"]["state"] in {"inactive", "not-installed"}:
             report["daemon"] = {"state": "stopped"}
+    upgrade = report["upgrade"]
+    if upgrade.get("next_action"):
+        report["next_actions"].append(upgrade["next_action"])
+    interrupted = upgrade["state"] in ("awaiting_backup", "interrupted")
     if report["mode"]["state"] in {"not-installed", "uninstalled"}:
         report["next_actions"].append("Run hfp-mcp install to install phone integration.")
-    elif report["mode"]["state"] == "disabled":
+    elif report["mode"]["state"] == "disabled" and not interrupted:
         report["next_actions"].append("Run hfp-mcp enable when you want phone integration again.")
-    elif report["installation"]["state"] == "broken":
-        report["next_actions"].append("Run hfp-mcp update --check; use hfp-mcp reset --check if the recorded environment cannot be recovered.")
-    if report["mode"].get("operation_in_progress"):
+    elif report["installation"]["state"] == "broken" and not upgrade.get("next_action"):
+        report["next_actions"].append("Run hfp-mcp update --check to inspect the broken environment.")
+    if interrupted or report["mode"].get("operation_in_progress"):
         problems.append("management_operation_incomplete")
-        report["next_actions"].append("A management operation is unfinished; inspect its --check output before retrying.")
+        if not interrupted:
+            report["next_actions"].append("A management operation is unfinished. Inspect its --check output before retrying.")
     if report["mode"]["state"] in {"disabled", "uninstalled", "not-installed"} and report["service"]["state"] == "active":
         problems.append("service_running_while_disabled")
         report["next_actions"].append("The daemon service is running despite the saved off mode; inspect hfp-mcp disable --check.")
@@ -254,7 +336,7 @@ def collect_status(repo, *, budget=5.0):
         problems.append("audio_not_released")
         report["next_actions"].append("The HFP audio override is still applied; inspect the unfinished disable/uninstall operation.")
     config = report["configuration"]
-    if config.get("state") == "valid":
+    if config.get("state") == "valid" and not interrupted:
         if not config.get("phone_configured"):
             report["next_actions"].append("Run hfp-mcp enroll or select the paired phone in HFP_PHONE_ADDRESS.")
         if not config.get("caller_routes"):
@@ -285,6 +367,7 @@ def render_status(report, *, json_output=False):
             elif value["state"] in {"installed", "broken"}:
                 text += " [installed commit unknown]"
         print(f"{title}: {text}")
+    print("Local upgrade compatibility:", _upgrade_detail(report["upgrade"]))
     print("Provider access: unverified (status does not make model requests)")
     for action in report["next_actions"]:
         print("Next:", action)

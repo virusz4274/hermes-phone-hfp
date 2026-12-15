@@ -20,6 +20,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from setup import upgrades
 from setup.config_paths import environment_path, routing_path
 from setup.runtime import INSTALLATION_EPOCH, has_hfp_settings, require_current_installation
 
@@ -242,7 +243,10 @@ def daemon_identity(root, record, *, home=None):
     if not isinstance(value, dict):
         raise ValueError("Prepared daemon identity record must be a mapping")
     require_current_installation(value)
-    if home is not None and value.get("hermes_home") != str(home):
+    manifest = upgrades.local_manifest(root)
+    if upgrades.level_of(value, manifest) != len(manifest["steps"]):
+        raise ValueError("Prepared daemon has a different migration level")
+    if home is not None and value.get("hermes_home") != str(home) and not _publishing_profile(root, home, manifest):
         raise ValueError("Prepared daemon selects a different Hermes home; use one matched installation")
     raw = value.get("build_identity") if isinstance(value, dict) else None
     tools = identity_tools(root)
@@ -339,6 +343,16 @@ def stage_plugin(source: Path, destination: Path, *, expected_identity=None):
     return identity
 
 
+def _publishing_profile(root, home, manifest):
+    from setup import management
+    state = management.read_state() or {}
+    pending = state.get("upgrade") or {}
+    return (state.get("repo") == str(root) and state.get("admissions_closed") is True
+            and (state.get("operation") or {}).get("action") == "update"
+            and pending.get("phase") == "publishing" and pending.get("target") == upgrades.receipt(manifest)
+            and str(home) in pending.get("profiles", []))
+
+
 def require_current_plugin(home: Path, *, prepared_daemon=False):
     """Existing plugin data needs a clean-install receipt before publication."""
     owned = [home / "hfp-phone", home / "hfp-phone-backups",
@@ -358,9 +372,7 @@ def require_current_plugin(home: Path, *, prepared_daemon=False):
             raise ValueError
         metadata = json.loads(path.read_text())
         record = metadata.get("hfp-phone", {}) if isinstance(metadata, dict) else {}
-        current = (isinstance(record, dict) and record.get("installer") == "hfp-mcp"
-                   and type(record.get("installation_epoch")) is int
-                   and record["installation_epoch"] == INSTALLATION_EPOCH)
+        current = isinstance(record, dict) and record.get("installer") == "hfp-mcp"
     except (OSError, UnicodeError, ValueError):
         current = False
     if not current:
@@ -369,6 +381,24 @@ def require_current_plugin(home: Path, *, prepared_daemon=False):
             "then reset --apply without --keep-config before installing again. "
             "Existing HFP configuration and data have not been changed."
         )
+    upgrades.check_epoch(record.get("installation_epoch"), INSTALLATION_EPOCH)
+    return record
+
+
+def check_plugin_level(root, home, manifest, *, prepared_daemon=False):
+    """Standalone publication cannot skip the operator's migration window."""
+    from setup import management
+    current = require_current_plugin(home, prepared_daemon=prepared_daemon)
+    target = len(manifest["steps"])
+    publishing = prepared_daemon and _publishing_profile(root, home, manifest)
+    if current is not None and upgrades.level_of(current, manifest) != target and not publishing:
+        raise ValueError("Existing plugin data needs the guarded hfp-mcp update before publication.")
+    state = management.read_state() or {}
+    if state.get("upgrade") and not publishing:
+        raise ValueError("Finish hfp-mcp update before publishing plugins separately.")
+    if not prepared_daemon and state.get("repo") == str(root) and state.get("mode") in ("enabled", "disabled"):
+        if upgrades.level_of(state, manifest) != target:
+            raise ValueError("Update the matched daemon before publishing this plugin.")
 
 
 def publish_plugin(home: Path, staged: Path):
@@ -383,7 +413,7 @@ def publish_plugin(home: Path, staged: Path):
     # This generated local payload is updated by this installer, not git-pulled
     # independently of the matching supporting package.
     record = {"installer": "hfp-mcp", "revision": tree_digest(staged),
-              "installation_epoch": INSTALLATION_EPOCH}
+              "installation_epoch": INSTALLATION_EPOCH, **upgrades.receipt(upgrades.local_manifest(staged))}
     sync_venv(explicit=True, plugins=StagedUpdate({
         "staged": str(staged), "target": str(destination),
         "old_metadata": previous, "new_metadata": {**previous, "hfp-phone": record},
@@ -412,7 +442,7 @@ def install_plugin(home: Path, source: Path, *, daemon_record=None):
         )
     root = source.resolve().parent
     expected = daemon_identity(root, daemon_record, home=home) if daemon_record is not None else None
-    require_current_plugin(home, prepared_daemon=expected is not None)
+    check_plugin_level(root, home, upgrades.local_manifest(root), prepared_daemon=expected is not None)
     config = yaml.safe_load(config_path.read_text()) or {}
     if not isinstance(config, dict):
         raise ValueError("Hermes config must be a YAML mapping")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import argparse
+import json
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
@@ -61,6 +62,7 @@ def check(path):
             "hfp_mcp/lifecycle_guard.py",
             "hfp_mcp/build_identity.py",
             "hfp_mcp/_build_identity.json",
+            "hfp_mcp/upgrades.json",
             "hfp_mcp/http_routes.py",
             "hfp_mcp/audio/gemini_playback.py",
             "hfp_mcp/audio/opening.py",
@@ -86,12 +88,18 @@ def check(path):
             "hatch_hooks.py",
             "src/hfp_mcp/build_identity.py",
             "src/hfp_mcp/_build_identity.json",
+            "src/hfp_mcp/upgrades.json",
             "hermes_phone_plugin/plugin.yaml",
             "hermes_phone_plugin/__init__.py",
             "setup/install.sh",
             "setup/install_hermes.py",
             "setup/runtime.py",
             "setup/update.py",
+            "setup/upgrades.py",
+            "setup/migration_runner.py",
+            "setup/migrations/__init__.py",
+            "setup/hermes_patch.py",
+            "setup/hermes-api-run-identity.patch",
             "setup/reset.py",
             "setup/cli.py",
             "setup/management.py",
@@ -104,6 +112,8 @@ def check(path):
             "setup/host_config.py",
             "setup/phone.example.yaml",
             "docs/install.md",
+            "docs/upgrades.md",
+            "scripts/check_upgrades.py",
             "scripts/check_hermes.py",
             "scripts/check_reset.py",
             "scripts/check_lifecycle.py",
@@ -112,6 +122,13 @@ def check(path):
             "src/hfp_mcp/audio/opening.py",
             "src/hfp_mcp/audio/assets/outgoing-hello.wav",
         }
+        for name, content in files:
+            if name == "src/hfp_mcp/upgrades.json":
+                try:
+                    for step in json.loads(content)["steps"]:
+                        required.add(f"setup/migrations/{step['handler']}.py")
+                except (KeyError, TypeError, ValueError):
+                    return inspect_files(files) + ["Invalid source upgrade registry"]
     return inspect_files(files) + [
         f"Missing release asset: {n}" for n in sorted(required - names)
     ]

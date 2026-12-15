@@ -42,6 +42,7 @@ def deployment(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(user / "state"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(user / "run"))
     home = user / ".hermes"
+    write(repo / "src/hfp_mcp/upgrades.json", '{"format":1,"epoch":1,"steps":[]}')
     write(repo / "pyproject.toml", '[project]\nname = "hfp-mcp"\nversion = "test"\n')
     write(repo / "setup/cli.py", "# retained source management command\n")
     write(repo / "setup/bluetooth-policy.conf", (SOURCE / "setup/bluetooth-policy.conf").read_bytes())

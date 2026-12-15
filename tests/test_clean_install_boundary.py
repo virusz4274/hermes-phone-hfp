@@ -26,6 +26,9 @@ def fresh(tmp_path, monkeypatch):
     user.mkdir()
     repo = tmp_path / "repo"
     repo.mkdir()
+    registry = repo / "src/hfp_mcp/upgrades.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('{"format":1,"epoch":1,"steps":[]}')
     home = user / ".hermes"
     write(home / "config.yaml", "model: preserve\n")
     write(home / ".env", "PROVIDER_KEY=preserve\nAPI_SERVER_KEY=shared\n")

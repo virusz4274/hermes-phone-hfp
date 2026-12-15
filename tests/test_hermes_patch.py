@@ -1,5 +1,6 @@
-"""Pinned native repairs preserve user edits and record their own custody."""
+"""Compatibility-tested native repairs preserve user edits and record their own custody."""
 from contextlib import contextmanager
+import difflib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,11 @@ def installation(tmp_path, monkeypatch):
     patched = {'gateway/session_api_turn.py':
                b"IDENTITY = 'canonical'\ndef current_api_request_id():\n    return IDENTITY\n",
                'gateway/session_ingress.py': b"PREPARED = {'admitted_request_id': 'canonical'}\n"}
+    # Like the bundled repair, both hunks have real surrounding context and
+    # can move when Hermes changes other parts of the same modules.
+    for files in (original, patched):
+        for name, body in files.items():
+            files[name] = b"# module\n# one\n# two\n# three\n" + body + b"# end\n"
     for name, content in original.items():
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -37,24 +43,19 @@ def installation(tmp_path, monkeypatch):
     git(root, 'config', 'user.email', 'patch-tests@example.invalid')
     git(root, 'add', '.')
     git(root, 'commit', '--quiet', '-m', 'Native baseline')
-    base = git(root, 'rev-parse', 'HEAD')
     payload = b''.join(
-        (f'diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n'
-         f'@@ -1 +1,{len(patched[name].splitlines())} @@\n').encode()
-        + b'-' + original[name] + b''.join(b'+' + line + b'\n' for line in patched[name].splitlines())
-        for name in original)
+        f'diff --git a/{name} b/{name}\n'.encode() + b''.join(difflib.diff_bytes(
+            difflib.unified_diff, original[name].splitlines(True), patched[name].splitlines(True),
+            fromfile=f'a/{name}'.encode(), tofile=f'b/{name}'.encode())) for name in original)
     bundle = repo / 'setup/hermes-api-run-identity.patch'
     bundle.parent.mkdir()
     bundle.write_bytes(payload)
     monkeypatch.setattr(patch.management, 'state_path', lambda: tmp_path / 'management/state.json')
-    monkeypatch.setattr(patch, 'BASE', base)
-    monkeypatch.setattr(patch, 'TARGETS', {
-        name: (patch.digest(original[name]), patch.digest(patched[name])) for name in original})
+    monkeypatch.setattr(patch, 'REPO', repo)
     monkeypatch.setattr(patch, 'PATCH_SHA256', patch.digest(payload))
     selected_checkout = patch.selected_checkout
     images = patch._images
     monkeypatch.setattr(patch, 'selected_checkout', lambda selected_home, launcher: root)
-    monkeypatch.setattr(patch, '_images', lambda selected_repo, selected_root: (original, patched))
     events = []
     @contextmanager
     def custody(selected_root):
@@ -63,7 +64,9 @@ def installation(tmp_path, monkeypatch):
         yield ()
     monkeypatch.setattr(patch, 'checkout_custody', custody)
     monkeypatch.setattr(patch, '_ensure_idle', lambda value, descriptors: events.append('idle'))
-    monkeypatch.setattr(patch, '_verify', lambda selected_repo, value, descriptors: events.append('verify'))
+    def verify(selected_repo, value, descriptors, *, candidate=None):
+        events.append('trial' if candidate else 'verify')
+    monkeypatch.setattr(patch, '_verify', verify)
     return SimpleNamespace(root=root, repo=repo, home=home, original=original, patched=patched,
                            events=events, selected_checkout=selected_checkout, images=images,
                            bundle=bundle, launcher=str(tmp_path / 'hermes-launcher'))
@@ -159,7 +162,7 @@ def test_apply_is_idempotent_and_remembers_each_opted_in_home(installation):
     apply(site, home=second)
     assert {name: file_identity(site.root / name) for name in site.original} == first
     assert patch._read(patch._state_path(site.root))['homes'] == sorted([str(site.home), str(second)])
-    assert site.events == ['custody', 'idle', 'verify'] * 2
+    assert site.events == ['custody', 'idle', 'trial', 'verify', 'custody', 'idle', 'verify']
     patch.verify_current(result)
 
 
@@ -175,14 +178,29 @@ def test_unrelated_worktree_edits_and_stash_are_preserved(installation):
     assert contents(site) == site.patched
 
 
-def test_unsupported_revision_refuses_before_mutation(installation):
+def test_unrelated_commit_is_eligible_and_owned_repair_survives_another_commit(installation):
     site = installation
-    (site.root / 'unrelated.txt').write_text('new native revision\n')
+    unrelated = site.root / 'unrelated.txt'
+    unrelated.write_text('new native revision\n')
+    git(site.root, 'commit', '--quiet', '-am', 'Unrelated update')
+    apply(site)
+    unrelated.write_text('another update\n')
     git(site.root, 'add', 'unrelated.txt')
-    git(site.root, 'commit', '--quiet', '-m', 'Unsupported native update')
-    with pytest.raises(ValueError, match='No tested identity patch'):
+    git(site.root, 'commit', '--quiet', '-m', 'Unrelated update after patch')
+    assert patch.plan(site.home, site.launcher)['action'] == 'verify-owned'
+    assert apply(site)['owned']
+    assert patch.remove(site.repo, site.home, site.launcher)
+    assert contents(site) == site.original
+
+
+def test_incompatible_source_refuses_before_mutation(installation):
+    site = installation
+    (site.root / patch.TARGETS[1]).write_text('NEW_INGRESS = None\n')
+    git(site.root, 'commit', '--quiet', '-am', 'Incompatible native update')
+    before = contents(site)
+    with pytest.raises(ValueError, match='does not apply cleanly'):
         patch.plan(site.home, site.launcher, enable=True)
-    assert contents(site) == site.original and not site.events
+    assert contents(site) == before and not site.events
     assert not patch._directory().exists()
 
 
@@ -248,7 +266,9 @@ def test_interrupted_partial_apply_resumes_only_recorded_images(installation, mo
 
 def test_verification_failure_restores_only_the_new_patch(installation, monkeypatch):
     site = installation
-    def failure(*args):
+    def failure(*args, candidate=None):
+        if candidate:
+            return
         raise ValueError('native proof failed')
     monkeypatch.setattr(patch, '_verify', failure)
     with pytest.raises(ValueError, match='native proof failed'):
@@ -262,7 +282,9 @@ def test_verification_failure_restores_only_the_new_patch(installation, monkeypa
 def test_verification_failure_keeps_new_user_edit(installation, monkeypatch):
     site = installation
     name = next(iter(site.original))
-    def failure(*args):
+    def failure(*args, candidate=None):
+        if candidate:
+            return
         (site.root / name).write_bytes(b'# owner changed during native proof\n')
         raise ValueError('native proof failed')
     monkeypatch.setattr(patch, '_verify', failure)
@@ -283,9 +305,9 @@ def test_invalid_bundle_checksum_refuses_before_ownership_or_core_writes(install
     assert contents(site) == site.original and not patch._state_path(site.root).exists()
 
 
-def test_real_patch_images_match_pinned_inputs_and_outputs(installation):
+def test_patch_images_use_only_committed_inputs(installation):
     site = installation
-    assert site.images(site.repo, site.root) == (site.original, site.patched)
+    assert site.images(site.repo, site.root, git(site.root, 'rev-parse', 'HEAD')) == (site.original, site.patched)
 
 
 def test_external_matching_patch_is_verified_without_claiming_ownership(installation):
@@ -347,7 +369,9 @@ def test_group_writable_native_modes_survive_apply_and_removal(installation):
 def test_drift_during_successful_native_probe_is_not_adopted(installation, monkeypatch):
     site = installation
     name = next(iter(site.original))
-    def mutate(*args):
+    def mutate(*args, candidate=None):
+        if candidate:
+            return
         (site.root / name).write_bytes(b'# concurrent owner edit\n')
     monkeypatch.setattr(patch, '_verify', mutate)
     with pytest.raises(ValueError, match='changed during native'):
@@ -474,3 +498,267 @@ def test_corrupt_owned_backup_is_refused_before_native_restoration(installation,
     with pytest.raises(ValueError, match='ownership backup'):
         patch.remove(site.repo, site.home, site.launcher)
     assert (contents(site), path.read_bytes()) == before
+
+
+def test_legacy_receipts_have_complete_hashes():
+    from hfp_mcp.hermes_compat import TESTED_HERMES_COMMIT, TESTED_HERMES_COMMITS
+    assert TESTED_HERMES_COMMIT in TESTED_HERMES_COMMITS
+    for targets in patch.LEGACY_RECEIPTS.values():
+        assert set(targets) == set(patch.TARGETS)
+        for original, patched in targets.values():
+            assert original != patched and len(bytes.fromhex(original)) == len(bytes.fromhex(patched)) == 32
+    assert patch.digest((Path(__file__).parents[1] / 'setup/hermes-api-run-identity.patch').read_bytes()) == patch.PATCH_SHA256
+
+
+def test_new_unlisted_revision_preserves_consent_and_restores_its_own_bytes(installation, monkeypatch):
+    site = installation
+    apply(site)
+    second_home = site.home.parent / 'other-profile'
+    second_home.mkdir()
+    apply(site, home=second_home)
+    old = patch._read(patch._state_path(site.root))
+    assert old['patch_id'] == patch.PATCH_ID
+    # Simulate an independent Hermes update replacing all tracked files.
+    new = {name: b'# new version\n' + data for name, data in site.original.items()}
+    patched = {name: b'# new version\n' + data for name, data in site.patched.items()}
+    for name, data in new.items():
+        (site.root / name).write_bytes(data)
+    git(site.root, 'add', '.')
+    git(site.root, 'commit', '--quiet', '-m', 'Next native version')
+    commit = git(site.root, 'rev-parse', 'HEAD')
+    assert patch.patch_status(site.home)['state'] == 'drifted'
+    assert old == patch._read(patch._state_path(site.root))
+    plan = patch.plan(site.home, site.launcher)
+    assert plan['action'] == 'apply' and plan['owned'] is False
+    result = patch.apply_and_verify(site.repo, plan)
+    record = patch._read(patch._state_path(site.root))
+    assert record['patch_id'] == patch.PATCH_ID and record['homes'] == old['homes']
+    assert record['fingerprint']['commit'] == commit
+    assert record['targets'] != old['targets']
+    assert result['owned'] and contents(site) == patched
+    assert patch.patch_status(site.home) == {'state': 'verified', 'next_action': None}
+    assert patch.remove(site.repo, site.home, site.launcher) is False
+    assert patch.remove(site.repo, second_home, site.launcher)
+    assert contents(site) == new
+
+
+def test_patch_status_is_local_read_only_and_tolerates_unavailable_metadata(installation, monkeypatch):
+    site = installation
+    assert patch.patch_status(None)['state'] == 'not-enabled'
+    assert patch.patch_status(site.home)['state'] == 'not-enabled'
+    assert not patch._directory().exists()
+    apply(site)
+    path = patch._state_path(site.root)
+    before = file_identity(path)
+    monkeypatch.setattr(patch, 'selected_checkout', lambda *args: pytest.fail('inspected launcher'))
+    assert patch.patch_status(site.home)['state'] == 'verified'
+    (site.root / next(iter(site.original))).write_bytes(b'# user edit\n')
+    report = patch.patch_status(site.home)
+    assert report['state'] == 'drifted' and 'update --check' in report['next_action']
+    assert file_identity(path) == before
+    def timeout(*args, **kwargs):
+        assert kwargs['timeout'] < 0.5
+        raise subprocess.TimeoutExpired('git', kwargs['timeout'])
+    monkeypatch.setattr(patch, '_git', timeout)
+    assert patch.patch_status(site.home)['state'] == 'unknown'
+    path.write_text('truncated')
+    assert patch.patch_status(site.home)['state'] == 'unknown'
+
+
+@pytest.mark.parametrize('route_type', ['outbound', 'default', 'numbers'])
+@pytest.mark.parametrize('fallback', [True, False])
+def test_classic_requirements_follow_only_routes_on_the_selected_profile(tmp_path, route_type, fallback):
+    route = SimpleNamespace(voice='gemini_live' if fallback else 'classic',
+                            fallback='classic' if fallback else None, endpoint='me')
+    routing = SimpleNamespace(numbers={}, default=None, outbound=None,
+                              endpoints={'me': SimpleNamespace(profile='office')})
+    setattr(routing, route_type, {'synthetic': route} if route_type == 'numbers' else route)
+    assert not patch._classic_configured(tmp_path, routing)
+    assert patch._classic_configured(tmp_path / 'profiles/office', routing)
+    route.voice, route.fallback = 'gemini_live', None
+    assert not patch._classic_configured(tmp_path / 'profiles/office', routing)
+
+
+def test_shared_patch_checks_classic_only_for_participating_profiles(tmp_path, monkeypatch, capsys):
+    from hfp_mcp.routing import RoutingConfig
+
+    home = tmp_path / 'default'
+    profile = home / 'profiles/office'
+    profile.mkdir(parents=True)
+    (profile / 'config.yaml').write_text('model: {}\n')
+    route = SimpleNamespace(voice='classic', fallback=None, endpoint='me')
+    routing = SimpleNamespace(numbers={}, default=route, outbound=None,
+                              endpoints={'me': SimpleNamespace(profile='office')})
+    monkeypatch.setattr(RoutingConfig, 'load', lambda: routing)
+    monkeypatch.setitem(sys.modules, 'gateway.status', SimpleNamespace(live_gateway_pid_for_home=lambda _: None))
+    monkeypatch.setattr(sys, 'argv', ['hermes_patch', '--native-idle', '--home', str(home), '--check-routes'])
+    patch.main()
+    assert json.loads(capsys.readouterr().out) == {'idle': True, 'classic': False}
+    (profile / 'plugins/hfp-phone').mkdir(parents=True)
+    patch.main()
+    assert json.loads(capsys.readouterr().out) == {'idle': True, 'classic': True}
+    monkeypatch.setattr(RoutingConfig, 'load', lambda: pytest.fail('read settings during removal'))
+    monkeypatch.setattr(sys, 'argv', ['hermes_patch', '--native-idle', '--home', str(home)])
+    patch.main()
+    assert json.loads(capsys.readouterr().out) == {'idle': True}
+
+
+@pytest.mark.parametrize('classic', [False, True])
+def test_native_proof_requires_speech_only_when_configured(tmp_path, monkeypatch, classic):
+    value = {'home': str(tmp_path), 'launcher': 'hermes', 'action': 'apply', 'checkout': str(tmp_path)}
+    monkeypatch.setattr(patch, 'managed_script_command', lambda launcher, script, args, env: args)
+
+    def fake_run(command, **kwargs):
+        if '--native-idle' in command:
+            assert '--check-routes' in command
+            return subprocess.CompletedProcess(command, 0, json.dumps({'idle': True, 'classic': classic}))
+        assert '--require-run-identity' in command
+        assert ('--require-classic' in command) is classic
+        (Path(command[command.index('--child-home') + 1]) / '.hfp-identity-verified').touch()
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    value['require_classic'] = patch._ensure_idle(value, ())
+    assert value['require_classic'] is classic
+    patch._verify(tmp_path, value, ())
+
+
+@pytest.mark.parametrize('migrate', [True, False])
+def test_legacy_ownership_can_be_reverified_or_removed(installation, monkeypatch, migrate):
+    site = installation
+    apply(site)
+    path = patch._state_path(site.root)
+    legacy = json.loads(path.read_text())
+    targets = legacy.pop('targets')
+    legacy.update(format=1, patch_id='legacy-test-id')
+    monkeypatch.setitem(patch.LEGACY_RECEIPTS, 'legacy-test-id', targets)
+    path.write_text(json.dumps(legacy))
+    before = {name: file_identity(site.root / name) for name in site.original}
+    assert patch.plan(site.home, site.launcher)['action'] == 'verify-owned'
+    assert json.loads(path.read_text()) == legacy
+    if migrate:
+        assert apply(site)['owned']
+        receipt = patch._read(path)
+        assert receipt['format'] == 2 and receipt['targets'] == targets
+        assert receipt['homes'] == legacy['homes'] and receipt['originals'] == legacy['originals']
+        assert {name: file_identity(site.root / name) for name in site.original} == before
+    assert patch.remove(site.repo, site.home, site.launcher)
+    assert contents(site) == site.original
+
+
+@pytest.mark.parametrize('source', [
+    'def current_api_request_id(): return None',
+    'from elsewhere import native_id as current_api_request_id',
+    'api_execution = object()\ndef current_api_run_id(): return None',
+])
+def test_native_support_bypasses_patch_rendering_and_never_claims_files(installation, monkeypatch, source):
+    site = installation
+    (site.root / patch.TARGETS[0]).write_text(source + '\n')
+    git(site.root, 'commit', '--quiet', '-am', 'Native identity API')
+    monkeypatch.setattr(patch, '_images', lambda *a, **kw: pytest.fail('unnecessary patch attempt'))
+    before = contents(site)
+    plan = patch.plan(site.home, site.launcher, enable=True)
+    assert plan['action'] == 'verify-upstream'
+    assert not patch.apply_and_verify(site.repo, plan)['owned']
+    assert site.events == ['custody', 'idle', 'verify']
+    assert patch.remove(site.repo, site.home, site.launcher)
+    assert contents(site) == before
+
+
+@pytest.mark.parametrize('source', [
+    'async def current_api_request_id(): return None',
+    'def current_api_request_id(*, request): return request',
+    'def current_api_run_id(): return None',
+])
+def test_incompatible_native_contract_is_not_shadowed_by_patch(installation, source):
+    site = installation
+    (site.root / patch.TARGETS[0]).write_text(source + '\n')
+    git(site.root, 'commit', '--quiet', '-am', 'Incompatible native contract')
+    before = contents(site)
+    with pytest.raises(ValueError, match='Hermes .*identity'):
+        apply(site)
+    assert not site.events and contents(site) == before
+
+
+def test_ambiguous_patch_context_is_refused(installation):
+    site = installation
+    name = patch.TARGETS[1]
+    (site.root / name).write_bytes(site.original[name] * 2)
+    git(site.root, 'commit', '--quiet', '-am', 'Duplicated ingress contexts')
+    with pytest.raises(ValueError, match='ambiguous'):
+        apply(site)
+    assert not site.events and not patch._directory().exists()
+
+
+def test_staged_behavior_failure_preserves_checkout_and_previous_receipt(installation, monkeypatch):
+    site = installation
+    apply(site)
+    path = patch._state_path(site.root)
+    previous = path.read_bytes()
+    for name, original in site.original.items():
+        (site.root / name).write_bytes(original)
+    before = {name: file_identity(site.root / name) for name in site.original}
+
+    def fail(repo, current, descriptors, *, candidate):
+        assert candidate == site.patched and contents(site) == site.original
+        assert path.read_bytes() == previous
+        raise ValueError('trial failed')
+    monkeypatch.setattr(patch, '_verify', fail)
+    with pytest.raises(ValueError, match='trial failed'):
+        patch.apply_and_verify(site.repo, patch.plan(site.home, site.launcher))
+    assert path.read_bytes() == previous
+    assert {name: file_identity(site.root / name) for name in site.original} == before
+
+
+def test_drift_during_staged_verification_is_not_overwritten(installation, monkeypatch):
+    site = installation
+    name = patch.TARGETS[0]
+    def change(repo, current, descriptors, *, candidate):
+        (site.root / name).write_bytes(b'# changed while testing\n')
+    monkeypatch.setattr(patch, '_verify', change)
+    with pytest.raises(ValueError, match='changed during the patch trial'):
+        apply(site)
+    assert contents(site) == {**site.original, name: b'# changed while testing\n'}
+    assert not patch._directory().exists()
+
+
+def test_trial_requires_completed_behavior_proof_even_if_launcher_returns_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(patch, 'managed_script_command', lambda launcher, script, args, env: args)
+    def incomplete(command, **kwargs):
+        staging = Path(command[command.index('--identity-candidate') + 1])
+        home = Path(command[command.index('--child-home') + 1])
+        assert all((staging / name).read_bytes() == b'# proposed\n' for name in patch.TARGETS)
+        assert not any(home.iterdir())
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(subprocess, 'run', incomplete)
+    value = {'home': str(tmp_path), 'launcher': 'hermes', 'checkout': str(tmp_path)}
+    with pytest.raises(ValueError, match='native verification failed'):
+        patch._verify(tmp_path, value, (), candidate={name: b'# proposed\n' for name in patch.TARGETS})
+
+
+def test_removal_reconstructs_patch_before_trusting_saved_digests(installation):
+    site = installation
+    apply(site)
+    path = patch._state_path(site.root)
+    receipt = json.loads(path.read_text())
+    name = patch.TARGETS[1]
+    (site.root / name).write_bytes(b'# local work\n')
+    receipt['targets'][name][1] = patch.digest(b'# local work\n')
+    path.write_text(json.dumps(receipt))
+    before = contents(site)
+    with pytest.raises(ValueError, match='ownership backup'):
+        patch.remove(site.repo, site.home, site.launcher)
+    assert contents(site) == before
+
+
+def test_verification_cannot_roll_back_a_newly_committed_change(installation, monkeypatch):
+    site = installation
+    def commit_during_check(repo, current, descriptors, *, candidate=None):
+        if candidate is None:
+            git(site.root, 'commit', '--quiet', '-am', 'Retain the changes in Hermes history')
+    monkeypatch.setattr(patch, '_verify', commit_during_check)
+    with pytest.raises(ValueError, match='changed during native'):
+        apply(site)
+    assert contents(site) == site.patched
+    assert not git(site.root, 'status', '--porcelain')
+    assert patch.plan(site.home, site.launcher)['action'] == 'verify-upstream'

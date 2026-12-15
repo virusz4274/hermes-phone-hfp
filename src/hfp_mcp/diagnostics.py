@@ -29,7 +29,7 @@ from .enrollment import (
     set_phone_in_service_env,
 )
 from .contracts import validate_mac
-from .management_gate import ManagementDisabled, exclusive_admission, require_enabled
+from .management_gate import ManagementDisabled, exclusive_admission, require_enabled, storage_access
 from .settings import RuntimeConfig, service_environment
 from .cli_parser import ControlResponseError, build_parser
 
@@ -334,8 +334,11 @@ def _enroll(args, *, parser) -> int:
     if args.timeout < 30 or args.timeout > 600:
         parser.error("--timeout must be between 30 and 600 seconds")
     try:
-        with phone_configuration_lock():
+        with storage_access(), phone_configuration_lock():
             return _enroll_locked(args)
+    except ManagementDisabled as exc:
+        print(f"hfp-mcp enroll: {exc}", file=sys.stderr)
+        return 1
     except (OSError, RuntimeError):
         print("Another phone enrollment operation is in progress or its lock is unavailable.", file=sys.stderr)
         return 1
@@ -604,6 +607,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         detail = "daemon returned invalid JSON; run hfp-mcp doctor"
     except FileExistsError:
         detail = "output already exists; choose a new --output path"
+    except ManagementDisabled as exc:
+        detail = str(exc)
     except PermissionError:
         detail = "access denied; check private file ownership and permissions"
     except ControlResponseError:

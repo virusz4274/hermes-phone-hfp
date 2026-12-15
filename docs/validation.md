@@ -1,8 +1,9 @@
 # Validation and compatibility
 
-`main` is the install source. CI runs automated tests on all pull requests,
-pushes to `main`, and manual runs.
-It does not publish packages or create a release.
+`main` is the install source. CI runs tests and
+[upgrade checks](../CONTRIBUTING.md#upgrade-compatibility) on pull requests,
+pushes to `main` and `development`, and manual runs. It does not publish
+packages or create a release.
 
 ## Automated checks
 
@@ -12,6 +13,7 @@ local validation without constraining an existing Hermes environment:
 
 ```bash
 .venv/bin/python -m pip install -e '.[daemon,dev,gemini-live]' -c setup/test-constraints.txt
+python3 -B scripts/check_upgrades.py --base HEAD
 .venv/bin/python -m pytest -q
 bash -n setup/install.sh
 .venv/bin/python -m build
@@ -36,8 +38,10 @@ records. The supported configuration-only reuse flow checks a completed
 current-generation cleanup and matching installation scope; it cannot bypass
 the breaking upgrade.
 
-Use the interpreter containing the Hermes installation to run the compatibility
-check against that Hermes checkout:
+## Hermes compatibility checks
+
+Use a disposable checkout and profiles. Run the base compatibility
+check with the interpreter containing the Hermes installation.
 
 ```bash
 <hermes-python> scripts/check_hermes.py --hermes-root /path/to/hermes-agent
@@ -51,15 +55,37 @@ execution scopes and LLM/tool hook dispatch with a deterministic runner body;
 it checks descendant lineage, idempotent replay, terminal/late workers, physical
 hangup, revocation and native cancellation. Canonical exact-run accessor
 identity verification is explicitly reported as `SKIP` when the compatible
-accessor is unavailable; this skip does not disable the separately verified
-foreground path. With the verified repair, exact identity is checked even while
-upstream API adoption under `COMPAT-02` remains pending.
-With `--require-run-identity`, the checker refuses a missing accessor and runs
-the real canonical identity probe instead. This is mandatory when install/update
-applies the optional patch; its task/follow-up probes use native admissions and
-hooks with deterministic runner bodies, never providers or external tools.
-It blocks external connections and does not place calls or send messages. It does
-not establish live model quality or delivery behavior.
+accessor is unavailable. That skip leaves the separately verified foreground
+path available.
+
+For an opted-in installation, identity is mandatory. The following command
+repeats the check against a prepared checkout using its managed launcher.
+
+```bash
+python3 scripts/check_hermes.py --hermes /path/to/hermes --require-run-identity
+```
+
+Add `--require-classic` when a participating local route uses classic voice
+as its primary backend or fallback. This checks ffmpeg and Hermes's local
+STT/TTS adapters. Install and update require these checks whether the
+identity API came from Hermes or the bundled repair. The checker verifies
+the selected source without applying a patch. A successful `update --check`
+only establishes that verification can proceed.
+
+The task and follow-up probes use native admissions and hooks with
+deterministic runner bodies. The checker blocks external connections and
+places no calls or messages. Provider access, model quality and delivery
+behavior require separate tests.
+
+When changing the [managed repair](compatibility.md#optional-exact-identity-repair),
+exercise a new commit with changes outside the patch context, a compatible
+native API, and refusals for incompatible context or overlapping local edits.
+Verify that a failed trial leaves the checkout unchanged and a failed
+post-install check restores only unmodified patch files. Check that removal
+restores only HFP-owned changes. Record tested commits as evidence without
+making them a condition for future updates.
+
+## Reset and lifecycle checks
 
 The reset helper also has an offline integration check against the managed
 Hermes launcher:
@@ -86,9 +112,7 @@ chats, notes and unrelated jobs, blocks external connections, and places no call
 or messages. CLI/host fixtures cover ownership refusals, audio restoration,
 preview behavior, private state paths and update failure recovery. The bounded
 management status is separate from the future shared owner readiness API
-(`OPS-01`). The optional managed patch supplies verified exact identity on the
-supported revision; upstream API adoption and patch retirement remain
-`COMPAT-02`.
+(`OPS-01`).
 
 ## Hardware and provider checks
 

@@ -138,6 +138,12 @@ def prepare_installation(repo, record=None, *, fresh=False):
              "repo": str(repo), "hermes_home": record.get("hermes_home"),
              "hermes_launcher": record.get("hermes_launcher"),
              "operation": {**operation, "action": action, "phase": "preparing"}}
+    if fresh:
+        state.pop("upgrade", None)
+        if "migration_level" in record:
+            state["operation"]["fresh_target"] = {
+                key: record[key] for key in ("migration_level", "migration_digest")
+            }
     if "installation_epoch" in record:
         state["installation_epoch"] = record["installation_epoch"]
     else:
@@ -158,6 +164,11 @@ def _atomic_text(path, text):
             os.fsync(stream.fileno())
         gate._safe(path)
         os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -225,12 +236,28 @@ def close_installation(repo):
     return state
 
 
+def commit_upgrade(state):
+    """Build the final journal image for both direct and native fenced commits."""
+    operation = state.get("operation") or {}
+    if operation.get("action") == "install":
+        state.update(operation.get("fresh_target", {}))
+    elif operation.get("action") == "update" and state.get("upgrade"):
+        pending = state.pop("upgrade")
+        if operation.get("cancel_backup") and pending["phase"] == "backup":
+            return state
+        if pending["phase"] != "publishing":
+            raise ValueError("Upgrade publication is incomplete")
+        state.update(pending["target"])
+    return state
+
+
 def finish_installation(repo, *, success=True):
     repo = _repo(repo)
     state = read_state()
     if not state or state.get("repo") != str(repo):
         raise ValueError("HFP management installation identity is unavailable")
     if success:
+        commit_upgrade(state)
         operation = state.get("operation") or {}
         if operation.get("id"):
             state["last_operation"] = {"id": operation["id"], "action": operation.get("action"), "complete": True}

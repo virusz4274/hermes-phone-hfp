@@ -1,5 +1,4 @@
 """Git source updates exercise only temporary repositories, never live refs."""
-from pathlib import Path
 import subprocess
 
 import pytest
@@ -27,6 +26,7 @@ def repositories(tmp_path):
         path = author / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("MANAGEMENT_PROTOCOL = 1\n" if relative == "setup/cli.py" else "# fixture\n")
+    (author / git_update.MANIFEST).write_text('{"format": 1, "epoch": 1, "steps": []}\n')
     (author / "README.md").write_text("initial\n")
     git(author, "add", ".")
     git(author, "commit", "-m", "initial")
@@ -75,6 +75,101 @@ def test_apply_fast_forwards_current_custom_branch_under_lock(repositories):
     assert git(checkout, "status", "--porcelain", "--", ".", ":(exclude).hfp-update.lock") == ""
 
 
+def test_preview_reads_tracking_target_without_executing_or_writing_to_checkout(repositories):
+    checkout, author = repositories
+    git(checkout, "remote", "set-url", "upstream", "../upstream.git")
+    initial = git(checkout, "rev-parse", "HEAD")
+    advance(author, "skipped commit\n")
+    marker = checkout.parent / "unexpected-execution"
+    (author / "setup/cli.py").write_text(f"MANAGEMENT_PROTOCOL = 1\nopen({str(marker)!r}, 'w')\n")
+    manifest = '{"migrations": [{"id": 1}]}\n'
+    (author / git_update.MANIFEST).write_text(manifest)
+    latest = advance(author)
+
+    def inventory():
+        return {p.relative_to(checkout): p.read_bytes() for p in checkout.rglob("*") if p.is_file()}
+
+    before = inventory()
+    result = git_update.inspect_target(checkout)
+    assert result["target"] == result["remote_head"] == latest
+    assert result["head"] == initial and result["source_sync"] == "remote-differs"
+    assert result["manifest"] == manifest
+    assert not marker.exists()
+    assert inventory() == before
+
+
+def test_preview_refuses_moving_branch(repositories, monkeypatch):
+    checkout, author = repositories
+    advance(author, "first remote commit\n")
+    inspected = git_update.inspect(checkout)
+    advance(author, "branch advanced\n")
+    monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: inspected)
+    with pytest.raises(ValueError, match="changed during preview"):
+        git_update.inspect_target(checkout)
+    assert not (checkout / ".git/FETCH_HEAD").exists()
+
+
+def test_target_guard_runs_before_fast_forward_and_cached_preview_needs_no_fetch(repositories, monkeypatch):
+    checkout, author = repositories
+    initial = git(checkout, "rev-parse", "HEAD")
+    manifest = '{"migrations": [{"id": 2}]}\n'
+    (author / git_update.MANIFEST).write_text(manifest)
+    latest = advance(author)
+
+    def refuse(commit, text):
+        assert (commit, text) == (latest, manifest)
+        raise ValueError("manual action needed")
+
+    with pytest.raises(ValueError, match="manual action needed"):
+        git_update.synchronize(checkout, check_target=refuse)
+    assert git(checkout, "rev-parse", "HEAD") == initial
+    assert (checkout / git_update.MANIFEST).read_text() != manifest
+    monkeypatch.setattr(git_update, "_preview_remote", lambda *a: pytest.fail("unexpected fetch"))
+    assert git_update.inspect_target(checkout)["manifest"] == manifest
+    allowed = []
+    result = git_update.synchronize(checkout, check_target=lambda *args: allowed.append(args))
+    assert result["head"] == latest and allowed == [(latest, manifest)]
+    assert git_update.inspect_target(checkout)["source_sync"] == "current"
+
+
+@pytest.mark.parametrize("symlink", [True, False])
+def test_missing_or_linked_manifest_cannot_be_selected(repositories, symlink):
+    checkout, author = repositories
+    initial = git(checkout, "rev-parse", "HEAD")
+    path = author / git_update.MANIFEST
+    path.unlink()
+    if symlink:
+        path.symlink_to("management_gate.py")
+    advance(author)
+    with pytest.raises(ValueError, match="upgrade manifest"):
+        git_update.inspect_target(checkout)
+    with pytest.raises(ValueError, match="upgrade manifest"):
+        git_update.synchronize(checkout, check_target=lambda *a: pytest.fail("unreadable target"))
+    assert git(checkout, "rev-parse", "HEAD") == initial
+
+
+def test_no_pull_guards_actual_working_manifest_and_handles_archives(repositories):
+    checkout, _ = repositories
+    archive = checkout / "snapshot"
+    (archive / git_update.MANIFEST).parent.mkdir(parents=True)
+    for repo, head in [(checkout, git(checkout, "rev-parse", "HEAD")), (archive, None)]:
+        path = repo / git_update.MANIFEST
+        path.write_text('{"migrations": [{"id": 3}]}')
+        assert git_update.inspect_target(repo, no_pull=True) == {
+            "head": head, "target": head, "manifest": path.read_text(), "source_sync": "skipped"}
+        selected = []
+        source = git_update.synchronize(repo, no_pull=True, check_target=lambda *args: selected.append(args))
+        assert selected == [(head, path.read_text())]
+        git_update.validate_prepared(repo, source, no_pull=True)
+        path.write_text('{"other": true}')
+        with pytest.raises(ValueError, match="manifest changed"):
+            git_update.validate_prepared(repo, source, no_pull=True)
+        path.unlink()
+        path.symlink_to(checkout / "README.md")
+        with pytest.raises(ValueError, match="symlink"):
+            git_update.inspect_target(repo, no_pull=True)
+
+
 @pytest.mark.parametrize("kind", ["tracked", "untracked"])
 def test_dirty_source_is_preserved_and_requires_explicit_no_pull(repositories, kind):
     checkout, _ = repositories
@@ -96,6 +191,8 @@ def test_diverged_history_is_never_merged_or_reset(repositories):
     initial = git(checkout, "rev-parse", "HEAD")
     advance(author)
     with pytest.raises(ValueError, match="diverged"):
+        git_update.inspect_target(checkout)
+    with pytest.raises(ValueError, match="diverged"):
         git_update.synchronize(checkout)
     assert git(checkout, "rev-parse", "HEAD") == initial
     assert (checkout / "local").read_text() == "preserve"
@@ -105,10 +202,16 @@ def test_diverged_history_is_never_merged_or_reset(repositories):
 def test_local_commits_ahead_of_upstream_are_kept(repositories):
     checkout, _ = repositories
     (checkout / "local").write_text("preserve")
+    (checkout / git_update.MANIFEST).write_text('{"migrations":[{"id":1}]}')
     git(checkout, "add", ".")
     git(checkout, "commit", "-m", "local change")
     initial = git(checkout, "rev-parse", "HEAD")
-    assert git_update.synchronize(checkout)["head"] == initial
+    source = git_update.inspect_target(checkout)
+    assert source["target"] == initial != source["remote_head"]
+    assert source["manifest"] == (checkout / git_update.MANIFEST).read_text()
+    selected = []
+    assert git_update.synchronize(checkout, check_target=lambda *a: selected.append(a))["head"] == initial
+    assert selected == [(initial, source["manifest"])]
 
 
 @pytest.mark.parametrize("kind", ["detached", "untracked-branch"])
@@ -123,17 +226,24 @@ def test_nontracking_source_needs_explicit_no_pull(repositories, kind):
     assert git_update.inspect(checkout, no_pull=True)["source_sync"] == "skipped"
 
 
-@pytest.mark.parametrize("kind", ["missing-dispatcher", "new-protocol", "tracked-lock"])
+@pytest.mark.parametrize("kind", ["missing-dispatcher", "missing-runner", "linked-dispatcher", "new-protocol", "tracked-lock"])
 def test_incompatible_source_is_fetched_but_not_selected(repositories, kind):
     checkout, author = repositories
     initial = git(checkout, "rev-parse", "HEAD")
     if kind == "missing-dispatcher":
         (author / "setup/cli.py").unlink()
+    elif kind == "missing-runner":
+        (author / "setup/migration_runner.py").unlink()
+    elif kind == "linked-dispatcher":
+        (author / "setup/upgrades.py").unlink()
+        (author / "setup/upgrades.py").symlink_to("runtime.py")
     elif kind == "new-protocol":
         (author / "setup/cli.py").write_text("MANAGEMENT_PROTOCOL = 2\n")
     else:
         (author / ".hfp-update.lock").write_text("must not replace live lock")
     advance(author)
+    with pytest.raises(ValueError, match="dispatcher|lock"):
+        git_update.inspect_target(checkout)
     with pytest.raises(ValueError, match="dispatcher|lock"):
         git_update.synchronize(checkout)
     assert git(checkout, "rev-parse", "HEAD") == initial

@@ -7,7 +7,7 @@ establish support for every Bluetooth adapter or handset.
 | --- | --- | --- |
 | Daemon Python | 3.11–3.13 | Host-based venv with matching distro D-Bus/GLib bindings; updates retain the recorded interpreter unless `--python` is explicit |
 | Portable plugin Python | 3.11–3.14 | Package checks cover 3.13/3.14; local validation includes fresh Python 3.14 installation |
-| Hermes | `c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` (`v0.23.4` main) | Stock: persistence, scheduling and isolated foreground execution verified. Optional pinned patch: exact canonical identity and dependent task/follow-up authorization verified without models |
+| Hermes | The checkout selected by the local Hermes launcher | [Foreground requests](#foreground-hermes-requests) and [exact run identity](#optional-exact-identity-repair) have separate requirements |
 | MCP SDK | 1.x, >=1.27 | Daemon extra only; MCP 2 renamed FastMCP and is not a daemon target |
 | Bluetooth host | Debian-family Linux, systemd; Raspberry Pi OS Bookworm/Trixie | Installer targets; fresh-machine validation is required on each platform |
 | Phone / Bluetooth controller | HFP Audio Gateway + SCO over HCI | No universal handset/adapter claim; publish results with model and OS versions |
@@ -19,18 +19,23 @@ The phone plugin's base package does not require the MCP SDK, uvicorn, or native
 D-Bus/GLib bindings. This avoids replacing Hermes's own MCP dependency. Install
 `hfp-mcp[daemon]` in the Bluetooth daemon's separate environment.
 
+Hermes commits `02b10d6ae4e49dca0e5063824a85240d8abe0c9b` and
+`c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0` are reference test points.
+HFP checks compatibility on the selected checkout. A new commit needs no
+entry in a list, and a previously tested commit still has to pass the checks.
+
 The [2026-11-27 reliability and installation report](reliability-installation-2026-11-27.md)
 records a fresh matched `0.1.1rc2` daemon/plugin installation, source hashes and
-authenticated bridge checks on this target. At that November 27 acceptance,
+authenticated bridge checks on the older Hermes revision. At that November 27 acceptance,
 phone selection, Gemini credentials and caller routes were unconfigured; the
 report does not establish current local configuration or live provider quality.
 
 The fresh installer creates `.venv-<id>` directories and selects one through
-`.venv`. This release also requires a
+`.venv`. Existing installations from before generation 1 require a
 [full reset/purge and clean installation](maintenance.md#clean-install-boundary)
-for older installation generations, including earlier wheel layouts. Moving
-files or passing `--keep-config` does not satisfy that boundary. Later updates
-within the new generation preserve data normally. The updater's
+even if they already use wheels. Moving files or passing `--keep-config` does
+not satisfy that boundary. Within generation 1, the [upgrade guide](upgrades.md)
+explains the checks for existing configuration and data. The updater's
 `--check` validates the recorded Python and application dependencies without
 starting Hermes, building packages, or changing services. Different daemon and
 Hermes Python minor versions are supported; native bindings must match the daemon
@@ -85,18 +90,12 @@ Upgrade the daemon and plugin together.
 
 ### Exact run identity and feature availability
 
-The stock Hermes target has no published plugin accessor for the exact admitted
-Runs request. It already carries identity in private execution context; a
-plugin-only adapter was prototyped against that context but is experimental and
-not part of the shipped integration. The managed repair below is the current
-supported HFP opt-in path.
+Hermes must identify the exact Runs request admitted for the current
+execution. Neither a provider `api_request_id` nor a reusable approval route
+can authorize a phone task. The two reference checkouts need the optional
+repair below to expose this identity. Other checkouts can provide it directly.
 
-The provider `api_request_id` and reusable approval route identify different
-things and cannot authorize a phone task. `COMPAT-02` in
-[the implementation backlog](implementation-backlog.yaml) now tracks adoption
-and qualification of an upstream accessor, then retirement of the bundled repair.
-
-With that accessor unavailable:
+When this identity is unavailable, the following limits apply.
 
 - Gemini conversation, caller notes, retained dialogue/recall, native session
   reset/delete/compaction, and native scheduling remain available subject to
@@ -122,63 +121,97 @@ unknown identity capability never enables the dependent background/classic tools
 
 Add `--patch-hermes` to a fresh combined install with `--hermes-home`, or use
 `hfp-mcp update --patch-hermes` on an installation created after the
-[clean-install boundary](maintenance.md#clean-install-boundary), to opt in to the
-current bundled repair. Without
-prior opt-in, default installation remains unpatched. The repair adds our
-compatibility accessor `gateway.session_api_turn.current_api_request_id()` and
-binds it only from the canonical API principal's committed admission. It is not
-a published upstream plugin API. Model metadata and approval routing never
-become execution identity. The bundled patch changes only
-`gateway/session_api_turn.py` and `gateway/session_ingress.py` on the pinned target.
+[clean-install boundary](maintenance.md#clean-install-boundary). HFP remembers
+the choice for subsequent updates. Without prior opt-in, default installation
+leaves Hermes core unchanged.
 
-The installer pins the revision and both target files' full hashes, uses Hermes's
-own checkout update lock, and refuses overlapping edits or unsupported targets.
-Before restarting services, it requires real canonical admission, plugin hook,
-worker/delegate/compression, concurrent caller, revocation and cancellation
-checks to pass. The same proof exercises registered parallel/background task
-admission and narrowly scoped follow-up decisions. No models or external actions
-run in these checks. Missing identity cannot pass as a skip in patched mode.
+The preview inspects the local launcher's Git checkout. There are two paths.
+
+1. **Existing API.** HFP recognizes `gateway.session_api_turn.current_api_request_id()`
+   or, if absent, `current_api_run_id()` with an active `api_execution.get()`
+   context. HFP leaves the implementation in place. A matching name alone
+   cannot establish that the function returns the correct request.
+2. **Bundled repair.** Without a recognized API, HFP tries the bundled patch
+   against temporary copies of the committed `gateway/session_api_turn.py`
+   and `gateway/session_ingress.py`. Both edits require exact surrounding
+   context. Changes elsewhere in the committed files can be compatible.
+   The patch adds `current_api_request_id()` and obtains its value from the
+   canonical API principal's committed admission.
+
+Keep local edits out of both target files, including the Git staging area.
+HFP recognizes an exact externally applied patch without taking ownership.
+During the actual install or update, HFP takes the Hermes checkout lock
+and rechecks the target files while the affected gateways are stopped.
+Before writing a repair, it tests temporary copies of the proposed files.
+It records the original contents and hashes, writes the files and repeats
+verification on the installed checkout. If that final test fails, HFP only
+restores files that still match the repair it just wrote.
+
+**Both paths require isolated execution checks before restart.** These use a
+disposable home and exercise real Hermes admission, plugin hooks, workers,
+delegation, compression, concurrent callers, revocation and cancellation.
+They cover parallel/background tasks and scoped agent follow-up decisions.
+Missing or incorrect identity fails the check. If a participating local profile
+routes calls to classic voice, including as a fallback, verification also
+requires ffmpeg and both local Hermes speech adapters. The checks use no
+models, phone calls or external delivery.
 
 Successful repair makes the identity-dependent capabilities available, subject
 to caller policies, opt-ins and remaining voice/provider prerequisites. It does
-not establish speech quality or real-call acceptance. The opt-in is remembered
-outside the daemon environment, so subsequent HFP updates validate/maintain it
-without another flag. Reset/uninstall reverses only exact HFP-owned bytes;
-external/upstream accessors and unrelated edits/stashes remain untouched. See
+not establish speech quality or real-call acceptance. Reset and uninstall
+reverse only exact HFP-owned changes. External and upstream implementations,
+unrelated edits and stashes remain untouched. See
 [maintenance](maintenance.md#optional-hermes-run-identity-patch) for commands and
-[the managed-patch verification report](managed-hermes-patch-2026-11-28.md) for
-the tested installation and limits.
+[the original verification report](managed-hermes-patch-2026-11-28.md) for
+the earlier revision.
+
+### After a separate Hermes update
+
+HFP does not intercept `hermes update`. After it completes, run
+`hfp-mcp update --check`, then `hfp-mcp update` when ready. The preview
+checks source compatibility. Only the actual update can reapply a remembered
+repair and verify execution. Use `hfp-mcp doctor` afterward to check the
+running gateway's capabilities.
+
+| What you see | Next step |
+| --- | --- |
+| Changed checkout or verification pending | Run the update when ready. A new commit or changed target file needs fresh verification. |
+| Local edits overlap the repair | Preserve your changes and review the two target files. Retry once the conflict is resolved. |
+| Patch context no longer matches | Keep your data and patch selection. Use a compatible Hermes checkout or an updated HFP repair. Never force a patch. |
+| Identity or speech verification failed | Check the reported interface or local speech prerequisites. Follow [update recovery](maintenance.md#failure-recovery) before restarting services. |
+
+### Reference checks
+
+On 2026-12-15 a disposable Git checkout at `02b10d6ae4` passed the stock
+foreground, persistence and scheduling checks. The test used a fresh Hermes
+home, a Hermes-generated launcher, a copy of its managed Python dependencies
+and synthetic routes. The guarded repair passed exact request identity,
+concurrent caller isolation, cancellation, background task and follow-up
+checks. Local classic speech checks passed with a configured test route.
+Removal restored the original file hashes. Native pause, resume, retirement
+and reset checks preserved unrelated records. These tests used no live phone,
+speech provider, model or message delivery.
 
 ### Upstream identity API status
 
-Checked on **2026-11-29**:
+These are historical observations from **2026-11-29**.
 
 - [Hermes PR #158333](https://github.com/NousResearch/hermes-agent/pull/158333)
-  is open and proposes the published accessor
+  was open and proposed the published accessor
   `hermes_cli.plugin_session.session_submission_id()`, including managed-worker
-  propagation and checks against the executing turn. This is the existing
-  proposal to track and qualify rather than submitting a duplicate.
+  propagation and checks against the executing turn.
 - [Hermes PR #159657](https://github.com/NousResearch/hermes-agent/pull/159657)
-  merged on 2026-11-24 and is already included in the target above. Its session,
+  merged on 2026-11-24. Its session,
   cron, silence and lineage helpers do not include the exact request-ID getter.
   It mentions #158333 because both edit the API registry/documentation; that
   reference does not integrate the other PR.
 
-The proposed accessor has a different name and contract from our compatibility
-getter. HFP does not currently consume it or automatically switch when a PR
-merges. Keep the verified managed repair until HFP adopts the upstream API,
-checks canonical Runs execution, hooks, task/follow-up authorization, descendants
-and revocation on the supported revision, and safely retires owned patch bytes.
-
-Before changing Hermes revisions, rerun
-`python3 scripts/check_hermes.py --hermes /path/to/hermes`. It bootstraps the
-selected managed environment before switching to a disposable, credential-free
-home. The check exercises actual plugin, persistence, and scheduling APIs without
-calls or message delivery. It also verifies foreground canonical admission,
-execution scopes, real LLM/tool hooks, descendants, terminal and late workers,
-revocation and native cancellation without a model. Missing exact-accessor
-verification is reported as `SKIP`, separately from the passing checks. Perform relevant hardware and provider
-acceptance checks separately.
+The proposed `session_submission_id()` has a different contract from the
+interfaces recognized above. A PR merge alone does not switch HFP to that
+accessor. `COMPAT-02` in [the implementation backlog](implementation-backlog.yaml)
+tracks adoption, verification and eventual retirement of the bundled repair.
+See [validation](validation.md#hermes-compatibility-checks) for the isolated
+checks and perform hardware and provider acceptance checks separately.
 
 Record hardware results with phone model/OS, controller chipset, host OS/kernel,
 BlueZ/WirePlumber versions, Hermes commit, voice backend, incoming/outgoing calls,

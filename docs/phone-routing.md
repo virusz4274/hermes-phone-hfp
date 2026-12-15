@@ -6,10 +6,10 @@ For a first installation, follow [Installation](install.md). This reference cove
 
 Run one `hfp-mcp` Bluetooth owner. Its in-process controller selects the caller's route, establishes an authenticated Hermes session binding, then starts Gemini Live or classic voice. The selected Hermes gateway owns agent execution.
 
-On the current stock Hermes target, Gemini supports one call-bound foreground
+Without exact run identity, Gemini supports one call-bound foreground
 `ask_hermes` request at a time. Background/parallel tasks, classic voice (including
 fallback), and agent follow-up decisions require verified exact run identity.
-The optional managed repair supplies it on the supported revision; see
+Hermes can supply it directly or through the optional managed repair. See
 [current capabilities and patch requirements](compatibility.md#deferred-run-identity).
 
 `phone.version: 1` in the daemon YAML enables routing. Without a `phone` section the daemon serves low-level MCP clients without an automatic phone assistant. Routes are loaded at service startup; active calls never change profile or permission policy in place.

@@ -61,6 +61,7 @@ from .bluez.agent import HFPAgent, register_agent, unregister_agent
 from .bluez.manager import BlueZManager
 from .bluez.profile import HFPProfile, register_hfp_profile, unregister_hfp_profile
 from .lifecycle_guard import managed_action
+from .management_gate import ManagementDisabled, require_storage_available
 from .build_identity import installed_identity, package_version
 from .config import (
     AUDIO_CHANNELS,
@@ -4018,6 +4019,10 @@ def main() -> None:
         help="Development only: let stdio mode own BlueZ instead of proxying to the daemon",
     )
     args = parser.parse_args()
+    try:
+        require_storage_available()
+    except ManagementDisabled as exc:
+        parser.exit(1, f"{exc}\n")
 
     logging.basicConfig(
         level=logging.INFO,

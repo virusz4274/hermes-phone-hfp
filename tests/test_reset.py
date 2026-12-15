@@ -39,6 +39,7 @@ def installation(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(user / "state"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(user / "run"))
     repo, home = tmp_path / "repo", user / ".hermes"
+    write(repo / "src/hfp_mcp/upgrades.json", '{"format":1,"epoch":1,"steps":[]}')
     write(repo / "pyproject.toml", '[project]\nname = "hfp-mcp"\n')
     config = {
         "model": "unrelated-model", "provider": {"keep": "provider-setting"},

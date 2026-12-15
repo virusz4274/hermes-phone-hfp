@@ -52,6 +52,45 @@ and content. Record the installed commit when reporting an issue. Keep API,
 configuration and database schema versions for compatibility; those are separate
 from package identity. Generate distributions only when explicitly requested.
 
+## Upgrade compatibility
+
+Users can skip commits. Explain the upgrade impact of changes to storage,
+configuration, host setup and Hermes integration. See [the upgrade guide](docs/upgrades.md)
+for the operator flow and migration contract. A compatible fix needs no new
+migration. For a conversion, append a step and add a new handler. Keep
+published steps and handlers unchanged within the installation generation.
+
+Run this check before committing to compare your working tree, including new
+files, against the current commit.
+
+```bash
+python3 -B scripts/check_upgrades.py --base HEAD
+```
+
+For committed changes, replace `HEAD` with the pre-change revision, such as
+`origin/main` for a branch based on main. CI checks pull requests and pushes
+to `main` and `development` against their base. The comparison needs Git
+history through that revision.
+
+- For changes to persistence, configuration, packaging, installation or
+  Hermes interfaces, add or extend a relevant pytest test or isolated
+  Hermes check. Show that existing installations remain usable or stop
+  with actionable instructions.
+- For a registry change, cover the upgrade in a `test_upgrade*`,
+  `test_migration*`, `test_runtime_update*` or `test_clean_install_boundary*`
+  suite. Include previous data, retries and fresh installs.
+- Document migration, reset and managed Hermes patch changes in the
+  operator documentation. State what is preserved, what requires a backup
+  and what the operator must do.
+- Keep Hermes repair independent of commit lists. Preserve the native API
+  when available and require exact source context for patching. Follow the
+  [isolated compatibility checks](docs/validation.md#hermes-compatibility-checks)
+  for mandatory identity, configured classic voice and ownership tests.
+
+The check catches missing evidence and changes to published migration
+history. Reviewers still need to verify that tests cover the affected data
+and that any reset is necessary.
+
 ## Pull requests
 
 Explain the problem, changed behavior, and validation. Note any hardware checks

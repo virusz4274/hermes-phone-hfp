@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [ main ]
+    branches: [ main, development ]
   pull_request:
   workflow_dispatch:
 
@@ -9,15 +9,21 @@ permissions:
   contents: read
 
 jobs:
-  # Unit and syntax checks for main pushes, PRs, and manual runs
+  # Only this job needs the pre-push or PR base for upgrade history.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Check upgrade compatibility and migration history
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B scripts/check_upgrades.py --base "$BASE_SHA"
       - name: Native build prerequisites
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libglib2.0-dev libcairo2-dev libgirepository-2.0-dev pkg-config
       - name: Install dependencies

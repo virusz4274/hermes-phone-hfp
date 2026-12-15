@@ -98,14 +98,8 @@ def validate_home(home, launcher):
 
 def require_current_installation(record):
     """An update cannot carry data across the clean-install boundary."""
-    if (type(record.get("installation_epoch")) is not int
-            or record["installation_epoch"] != INSTALLATION_EPOCH):
-        raise ValueError(
-            "This breaking change requires a full HFP reset and clean installation. "
-            "Run hfp-mcp reset --check, then reset --apply without --keep-config, "
-            "and install again. Uninstall --apply --purge is also supported. "
-            "No configuration or data was migrated."
-        )
+    from setup.upgrades import check_epoch
+    check_epoch(record.get("installation_epoch"), INSTALLATION_EPOCH)
 
 
 def _fresh_path(path):
@@ -145,6 +139,7 @@ def validate_fresh(repo, *, user_home=None, hermes_home=None, keep_config=False,
     config = _fresh_path(user_home / ".config/hfp-mcp")
     state = _fresh_path(state_root / "hfp-mcp")
     if keep_config:
+        from setup import upgrades
         receipt = _fresh_path(management_file or os.environ.get("HFP_MCP_MANAGEMENT_FILE")
                               or state_root / "hfp-mcp-management/state.json")
         try:
@@ -153,7 +148,6 @@ def validate_fresh(repo, *, user_home=None, hermes_home=None, keep_config=False,
                     or info.st_mode & 0o077):
                 raise ValueError
             saved = json.loads(receipt.read_text())
-            require_current_installation(saved)
             completed = saved.get("last_operation") or {}
             selected_home = str(_fresh_path(hermes_home)) if hermes_home is not None else None
             if (saved.get("format") != 1 or saved.get("repo") != str(Path(repo).absolute())
@@ -165,9 +159,15 @@ def validate_fresh(repo, *, user_home=None, hermes_home=None, keep_config=False,
                 raise ValueError
         except (OSError, ValueError, TypeError, AttributeError):
             raise ValueError(
-                "--keep-config cannot cross the clean-install boundary; a completed reset "
-                "of a current installation is required. Run a full reset without --keep-config first."
+                "--keep-config cannot cross the clean-install boundary. Check the saved reset receipt, "
+                "checkout and selected Hermes home before retrying."
             ) from None
+        require_current_installation(saved)
+        manifest = upgrades.local_manifest(repo)
+        retained = upgrades.level_of(saved, manifest)
+        if saved.get("upgrade") or any(step["scope"] == "config" for step in manifest["steps"][retained:]):
+            raise ValueError("Retained settings need migration. Reinstall the matching checkout with "
+                             "--keep-config, then run hfp-mcp update.")
 
     def residual(path, *, allowed=(), empty_ok=True):
         path = _fresh_path(path)
@@ -355,6 +355,8 @@ def environment_record(info, extras, home, launcher, wheel):
 
 def build_environment(repo, info, extras, home=None, launcher=None):
     """Build at the final path: console scripts and pyvenv.cfg refer to it."""
+    from setup import upgrades
+    target = upgrades.receipt(upgrades.local_manifest(repo))
     candidate = Path(tempfile.mkdtemp(prefix=".venv-", dir=repo))
     try:
         run([info["base_python"], "-I", "-m", "venv", "--system-site-packages", candidate])
@@ -375,6 +377,9 @@ def build_environment(repo, info, extras, home=None, launcher=None):
         check_dependencies(python, extras)
         smoke_environment(python, gemini="gemini-live" in extras)
         record = environment_record(info, extras, home, launcher, wheel)
+        if target != upgrades.receipt(upgrades.local_manifest(repo)):
+            raise ValueError("Migration registry changed during build. Retry with a stable checkout.")
+        record.update(target)
         from setup.management import state_path
         record["management_file"] = str(state_path())
         path = candidate / RECORD
@@ -506,6 +511,14 @@ try:
                 endpoint.secret()
                 endpoint.secret(True)
         result = {'configured_phone': bool(config.device_address), 'routing_enabled': routing.enabled}
+    elif mode == 'migration-paths':
+        from pathlib import Path
+        from hfp_mcp.config_paths import canonical_routing_path, routing_path
+        from hfp_mcp.settings import service_environment, xdg_state_path, xdg_runtime_path
+        result = {'standard': (config.database_file == xdg_state_path('calls.db')
+            and config.bearer_token_file == xdg_state_path('control.token')
+            and config.state_file == xdg_runtime_path('state.json')
+            and routing_path(service_environment()) == canonical_routing_path())}
     elif mode == 'idle':
         from hfp_mcp.phone_cli import control
         status = control('/v1/phone')

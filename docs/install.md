@@ -1,5 +1,11 @@
 # Installation
 
+**Already installed?** Start with `hfp-mcp update --check` and follow the
+[upgrade guide](upgrades.md). A valid generation-1 installation can adopt
+migration tracking without a reset. If the updater reports that your
+installation predates the [clean-install boundary](maintenance.md#clean-install-boundary),
+back up your data before considering a full reset.
+
 This guide installs Hermes Phone from a fresh checkout on one Linux machine. Run commands from the repository root as the user who will own the phone service. The management command requests administrator access for host setup.
 
 ```bash
@@ -7,35 +13,32 @@ git clone --branch main https://github.com/virusz4274/hermes-phone-hfp.git
 cd hermes-phone-hfp
 ```
 
-`main` is the supported installation branch. It moves forward as fixes are merged;
-updates remain explicitly invoked. **This breaking change requires older
-installations to perform a full reset and clean install**, clearing HFP settings,
-credentials and history. Follow [the clean-install boundary](maintenance.md#clean-install-boundary)
-before the commands below; moving files or `--keep-config` does not qualify.
-After a new installation, `hfp-mcp update` pulls the
-current branch's configured upstream with a clean, fast-forward-only update and
-rebuilds the installed components. Installed
-daemon code comes from a wheel, so pulling alone does not change it. See
-[Maintenance](maintenance.md) for updates and legacy clean reinstalls.
+`main` is the supported installation branch. Each commit can be installed.
+Fresh installations start at the current migration level. Later updates run
+only when invoked, follow the current branch's configured upstream and
+require a clean fast-forward. Installed daemon code comes from a wheel, so
+pulling alone does not change it. See [Maintenance](maintenance.md).
 
 The checkout includes the daemon, plugin, host setup and examples. See
 [compatibility](compatibility.md) before installing into Hermes.
 
 The current Hermes integration uses typed persistence APIs. Without prior opt-in,
-installation does not apply a core patch. Gemini conversation, notes/history,
-and scheduling can work without the pending public run-identity API. Foreground
-`ask_hermes` uses a fresh,
-single-use native execution session while the call stays active. Background
-tasks, classic voice, and agent follow-up decisions remain disabled without
-exact run identity.
+installation does not apply a core patch. Gemini conversation, notes/history
+and scheduling can work without exact run identity. Foreground `ask_hermes`
+uses a fresh, single-use native execution session while the call stays active.
+Background tasks, classic voice and agent follow-up decisions remain disabled
+without exact run identity.
 Update the daemon and plugin together so both understand these capability flags.
 
-The optional bundled exact-identity repair enables these dependent features on
-the supported Hermes revision. Fresh setup examples below show both choices;
-installations created after the clean-install boundary use
-`hfp-mcp update --patch-hermes`. See
+With `--patch-hermes`, HFP checks the Hermes checkout selected by your launcher.
+It verifies an existing compatible identity API or applies the bundled repair
+if the source matches exactly around both changes. A new Hermes commit can
+qualify without changing HFP. The install or update checks execution in
+an isolated Hermes home. Fresh setup examples below show both choices.
+Existing installations created after the clean-install boundary can opt in
+with `hfp-mcp update --patch-hermes`. See
 [patch maintenance](maintenance.md#optional-hermes-run-identity-patch) for
-copyable update commands, remembered consent, revision guards and removal.
+copyable commands, remembered consent, local changes and removal.
 
 ## 1. Prerequisites
 
@@ -72,8 +75,8 @@ reuse supports a single HFP profile; see
 [reset and removal](maintenance.md#disable-reset-and-removal).
 
 For classic STT/TTS only, omit `--with-gemini`. Classic also requires exact run
-identity (the optional repair on the current stock target) and configured STT/TTS
-providers; omitting Gemini alone does not make classic ready.
+identity and configured STT/TTS providers. Check readiness with `hfp-mcp doctor`
+after configuring routes.
 
 The first installation across this boundary requires a checkout without `.venv`,
 an inactive phone daemon and no retained HFP configuration, history or plugin stores. It refuses
@@ -87,8 +90,7 @@ setup, or if you will install the plugin separately in step 3.
 
 Installation publishes `~/.local/bin/hfp-mcp`, which works outside the checkout
 and survives a missing daemon environment. Add `~/.local/bin` to your shell's
-`PATH` if needed. Keep the source checkout at its recorded path. Older
-installations use the full reset/fresh-install path above.
+`PATH` if needed. Keep the source checkout at its recorded path.
 Use `hfp-mcp disable` to stop phone assistance and restore normal Bluetooth audio;
 `hfp-mcp enable` restores it. Neither command deletes your data or Bluetooth bonds.
 
@@ -261,8 +263,8 @@ for voice reset/delete controls and the required Gemini transcription settings.
 
 For classic voice, set `voice: classic` and remove `fallback`. For Gemini startup
 fallback, add `fallback: classic`. Both require exact run identity and working
-STT/TTS in Hermes; use the optional repair on the current stock target. An active
-conversation does not switch backends automatically.
+STT/TTS in Hermes. Use the optional repair if Hermes lacks this capability.
+An active conversation does not switch backends automatically.
 
 There is no guest default in this initial configuration. To answer unknown callers, follow [guest and known-caller profiles](phone-routing.md#optional-guest-and-known-caller-profiles) after your own route works.
 
@@ -389,12 +391,12 @@ before reinstalling.
 
 ### Updating task coordination
 
-After the clean-install boundary, ordinary task-coordination updates do not
-require Bluetooth re-enrollment. Back up
-`calls.db`, the selected Hermes home's `hfp-phone/` and `state.db` together inside
-`.local-backups/`, then use `hfp-mcp update` to rebuild the daemon wheel and publish
-the matching plugin through Hermes PM. Calls and unfinished tasks must settle
-before cutover; pulling source alone does not change either installed runtime.
+Ordinary task-coordination updates do not require Bluetooth re-enrollment.
+Use `hfp-mcp update --check` and finish active calls and tasks before updating.
+When a migration requires a backup, follow the [backup instructions](upgrades.md#operator-backups)
+to preserve linked call, workflow, session and scheduler records together.
+`hfp-mcp update` rebuilds the daemon wheel and publishes the matching
+plugin through Hermes PM.
 
 Those later updates preserve conversation/session history. This does not waive
 the full reset required for older installations at this boundary. Set

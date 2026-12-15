@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextvars import ContextVar
 import importlib
+import inspect
 import shutil
 
 
@@ -10,20 +13,66 @@ class RunIdentityUnavailable(PermissionError):
     """An exact accessor failed, rather than reporting no active API request."""
 
 
-def run_identity_readiness() -> dict:
-    """Inspect exact admitted-request accessors without starting an execution.
+def _require_sync_getter(getter):
+    """Inspect the call contract without reading the active execution."""
+    # CPython cannot introspect ContextVar.get's optional sentinel argument.
+    if isinstance(getattr(getter, "__self__", None), ContextVar) and getter.__name__ == "get":
+        return
+    for fn in (getter, getattr(getter, "__call__", None)):
+        if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn) or inspect.isgeneratorfunction(fn):
+            raise TypeError("Expected a synchronous identity getter")
+    inspect.signature(getter).bind()
 
-    Approval routes and provider request IDs are not accepted Runs identities.
-    Keep dependent features unavailable until Hermes supplies the accessor.
+
+def exact_run_reader() -> Callable[[], str | None] | None:
+    """Select the same exact accessor for native verification and runtime hooks.
+
+    Only a missing accessor permits the historical direct Runs path. A broken
+    accessor must never transfer authority to a fallback or an approval route.
     """
     try:
         execution = importlib.import_module("gateway.session_api_turn")
-    except ImportError:
-        execution = None
-    available = callable(getattr(execution, "current_api_request_id", None)) or (
-        callable(getattr(execution, "current_api_run_id", None))
-        and callable(getattr(getattr(execution, "api_execution", None), "get", None))
-    )
+    except ModuleNotFoundError as exc:
+        if exc.name in ("gateway", "gateway.session_api_turn"):
+            return None
+        raise RunIdentityUnavailable("API execution identity is unavailable") from exc
+    except ImportError as exc:
+        raise RunIdentityUnavailable("API execution identity is unavailable") from exc
+
+    context = None
+    try:
+        if hasattr(execution, "current_api_request_id"):
+            getter = execution.current_api_request_id
+        elif hasattr(execution, "current_api_run_id"):
+            getter = execution.current_api_run_id
+            context = execution.api_execution.get
+            _require_sync_getter(context)
+        else:
+            return None
+        _require_sync_getter(getter)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise RunIdentityUnavailable("Invalid API execution identity accessor") from exc
+
+    def read():
+        try:
+            if context is not None and context() is None:
+                return None
+            value = getter()
+        except Exception as exc:
+            raise RunIdentityUnavailable("API execution identity is unavailable") from exc
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise RunIdentityUnavailable("API execution has malformed admitted run identity")
+        return value
+
+    return read
+
+
+def run_identity_readiness() -> dict:
+    """Check accessor availability without starting or observing an execution."""
+    try:
+        available = exact_run_reader() is not None
+    except RunIdentityUnavailable:
+        available = False
     return {
         "available": available,
         "missing": [] if available else ["gateway.session_api_turn.current_api_request_id"],
@@ -32,38 +81,15 @@ def run_identity_readiness() -> dict:
 
 def current_run_id() -> str:
     """Read execution identity, never the latest run for a conversation route."""
-    def admitted(value):
-        if value is None:
-            raise PermissionError('API execution has no admitted run identity')
-        if not isinstance(value, str) or not value:
-            raise RunIdentityUnavailable('API execution has malformed admitted run identity')
-        return value
-
-    def read(getter):
-        try:
-            return getter()
-        except Exception as exc:
-            raise RunIdentityUnavailable('API execution identity is unavailable') from exc
-
-    try:
-        from gateway.session_api_turn import current_api_request_id
-    except ImportError:
-        pass
-    else:
-        # Presence of the exact accessor opts into its authority contract.
-        # A missing execution must not fall back to a reusable approval route.
-        return admitted(read(current_api_request_id))
-    try:
-        from gateway.session_api_turn import api_execution, current_api_run_id
-    except ImportError:
+    reader = exact_run_reader()
+    if reader is None:
         # Older direct Runs execution used its run ID as the approval key.
-        pass
-    else:
-        if read(api_execution.get) is not None:
-            return admitted(read(current_api_run_id))
-        raise PermissionError('API execution has no admitted run identity')
-    from tools.approval_context import get_current_session_key
-    return get_current_session_key()
+        from tools.approval_context import get_current_session_key
+        return get_current_session_key()
+    identity = reader()
+    if identity is None:
+        raise PermissionError("API execution has no admitted run identity")
+    return identity
 
 
 def gateway_destination() -> dict:
@@ -89,7 +115,13 @@ def validate_gateway_destination(destination: dict) -> None:
     if not any(t['id'] == destination['platform'] for t in cron_delivery_targets()):
         raise ValueError('The scheduled Hermes gateway is no longer configured or enabled')
 
-TESTED_HERMES_COMMIT = "c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0"
+
+# Historical test references only. Runtime eligibility follows the native API.
+TESTED_HERMES_COMMITS = (
+    "c925e8bbc4db34232dd8ecbe2dd31b70af6b33c0",
+    "02b10d6ae4e49dca0e5063824a85240d8abe0c9b",
+)
+TESTED_HERMES_COMMIT = TESTED_HERMES_COMMITS[-1]
 REQUIRED_RUN_FEATURES = frozenset(
     {
         "run_submission",

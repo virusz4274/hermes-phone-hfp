@@ -226,11 +226,12 @@ def _cleanup_file(current, former):
 
 def _require_current_preservation(repo):
     """An old installation cannot carry its configuration across the clean boundary."""
+    from setup import management, upgrades
+    saved = management.read_state() or {}
     try:
         _, record = runtime.read_installation(repo)
     except ValueError:
-        from setup import management
-        record = management.read_state() or {}
+        record = saved
         pending = record.get("operation") or {}
         operation_id = pending.get("id")
         if (record.get("repo") != str(repo) or pending.get("action") != "reset"
@@ -238,6 +239,16 @@ def _require_current_preservation(repo):
                 or not operation_id or any(character.isspace() for character in operation_id)):
             raise ValueError("The clean-install boundary requires a full reset without --keep-config") from None
     runtime.require_current_installation(record)
+    manifest = upgrades.local_manifest(repo)
+    level = upgrades.level_of(record, manifest)
+    if "installation_epoch" in saved:
+        runtime.require_current_installation(saved)
+    committed = (upgrades.level_of(saved, manifest)
+                 if "migration_level" in saved or "migration_digest" in saved else 0)
+    if saved.get("upgrade") or committed != level:
+        raise ValueError("Resolve the unfinished upgrade or mismatched migration receipts before retaining settings.")
+    if any(step["scope"] == "config" for step in manifest["steps"][level:]):
+        raise ValueError("Run hfp-mcp update to migrate settings before a reset with --keep-config.")
 
 
 def discover(repo, home, *, keep_config=False):

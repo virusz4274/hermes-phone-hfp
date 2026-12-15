@@ -110,20 +110,35 @@ def write_state(state, path=None):
     return state
 
 
-def require_enabled(row=None):
-    if row is not None and row.get("lifecycle_retired"):
-        raise ManagementDisabled("This saved phone request was retired by uninstall")
+def require_storage_available():
+    """Keep startup and direct CLI writers out of a backup or migration."""
     try:
         state = read_state()
     except (OSError, ValueError):
         raise ManagementDisabled("HFP management state is unavailable; inspect hfp-mcp status") from None
+    pending = (state or {}).get("upgrade")
+    if pending is not None:
+        phase = pending.get("phase") if isinstance(pending, dict) else None
+        operation = state.get("operation") or {}
+        # Cancellation restarts the unchanged services before reopening admission.
+        cancelling = (phase == "backup" and operation.get("action") == "update"
+                      and operation.get("cancel_backup") is True)
+        if phase not in ("preparing", "publishing") and not cancelling:
+            raise ManagementDisabled("Phone data is paused for migration. Inspect hfp-mcp status.")
+    return state
+
+
+def require_enabled(row=None):
+    if row is not None and row.get("lifecycle_retired"):
+        raise ManagementDisabled("This saved phone request was retired by uninstall")
+    state = require_storage_available()
     if state is not None and (state["mode"] != "enabled" or state["admissions_closed"]):
         raise ManagementDisabled("HFP is disabled or a management operation is in progress")
     return state
 
 
 @contextmanager
-def _gate(exclusive):
+def _gate(exclusive, *, check=require_enabled):
     try:
         legacy = not exclusive and read_state() is None
     except (OSError, ValueError):
@@ -147,7 +162,7 @@ def _gate(exclusive):
         except BlockingIOError:
             raise ManagementBusy("Phone admission is busy; finish active work and retry") from None
         try:
-            yield None if exclusive else require_enabled()
+            yield None if exclusive else check()
         finally:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
     finally:
@@ -156,6 +171,15 @@ def _gate(exclusive):
 
 def admission():
     return _gate(False)
+
+
+@contextmanager
+def storage_access():
+    """Fence standalone writers while still permitting disabled-mode maintenance."""
+    with _gate(False, check=require_storage_available) as state:
+        if state and state.get("upgrade") and state["admissions_closed"]:
+            raise ManagementDisabled("Phone data is paused for an update. Inspect hfp-mcp status.")
+        yield
 
 
 def exclusive_admission():

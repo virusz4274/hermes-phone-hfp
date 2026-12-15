@@ -1,13 +1,12 @@
 # Hermes phone request lifecycle
 
-On the unpatched tested Hermes revision, native scheduling and deterministic
-reminder/retry rules work independently of agent decisions. Exact admitted-run
-identity is unavailable, so outcomes requiring an agent decision go to owner
-review without starting a decision run. Foreground `ask_hermes` actions can run
-while the call stays active, using isolated single-use native admissions;
-background/reusable-session delegation remains disabled. The optional
-[exact-identity repair](maintenance.md#optional-hermes-run-identity-patch) enables
-the verified task and scoped agent-decision paths on the supported revision.
+Native scheduling and deterministic reminder/retry rules work independently
+of agent decisions. Without exact admitted-run identity, outcomes requiring
+an agent decision go to owner review without starting a decision run.
+Foreground `ask_hermes` actions can still run while the call stays active,
+using isolated single-use native admissions. Background tasks, reusable
+sessions and agent decisions require exact identity from Hermes or the
+[optional repair](maintenance.md#optional-hermes-run-identity-patch).
 See [compatibility](compatibility.md#deferred-run-identity).
 
 

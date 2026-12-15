@@ -67,7 +67,7 @@ async def exercise_cron_profile_isolation(home):
     assert get_hermes_home() == home
 
 
-async def exercise(*, require_run_identity=False):
+async def exercise(*, require_run_identity=False, require_classic=False):
     # All provider/network attempts must fail; this test uses only in-process HTTP.
     def no_network(*args, **kwargs):
         raise AssertionError(
@@ -179,6 +179,11 @@ async def exercise(*, require_run_identity=False):
     identity = run_identity_readiness()
     if require_run_identity and not identity["available"]:
         raise AssertionError("Exact admitted-run identity was required but is unavailable")
+    if require_classic:
+        speech = bridge_capabilities["readiness"]["speech"]
+        if not identity["available"] or not all(speech.get(key) for key in ("ffmpeg", "transcription", "tts")):
+            raise AssertionError("Classic voice requires exact identity, ffmpeg and Hermes speech adapters")
+        print("PASS: classic voice local speech adapters and ffmpeg available. Provider access untested.")
     assert bridge_capabilities["readiness"]["run_identity"] == identity
     assert bridge_capabilities["parallel_phone_tasks"] is identity["available"]
     assert bridge_capabilities["in_call_delegation"] is identity["available"]
@@ -397,18 +402,49 @@ async def exercise(*, require_run_identity=False):
     )
 
 
+def _select_gateway(checkout, candidate):
+    """Use the managed Hermes dependencies and substitute only the two trial files."""
+    import gateway
+    if Path(gateway.__file__).resolve().parent != checkout / "gateway":
+        raise RuntimeError("The managed launcher selected a different Hermes checkout")
+    expected = {}
+    for module in ("session_api_turn", "session_ingress"):
+        name = "gateway." + module
+        if name in sys.modules:
+            raise RuntimeError("Hermes loaded execution modules before the compatibility trial")
+        expected[name] = (candidate or checkout) / "gateway" / (module + ".py")
+    if candidate:
+        gateway.__path__ = [str(candidate / "gateway"), *gateway.__path__]
+    return expected
+
+
+def _verify_gateway(expected):
+    for name, path in expected.items():
+        loaded = getattr(sys.modules.get(name), "__file__", None)
+        if not loaded or Path(loaded).resolve() != path:
+            raise RuntimeError("Hermes verification did not exercise the selected source")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-root", type=Path)
     parser.add_argument("--hermes", help="Use the installed managed Hermes launcher")
     parser.add_argument("--require-run-identity", action="store_true",
                         help="Require real canonical exact-run verification instead of an unavailable-identity skip")
+    parser.add_argument("--require-classic", action="store_true",
+                        help="Require exact identity, local speech adapters and ffmpeg without using providers")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--child-home", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--expected-checkout", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--identity-candidate", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        if not args.child_home:
-            parser.error("--child requires --child-home")
+        if not args.child_home or not args.child_home.is_dir() or any(args.child_home.iterdir()):
+            parser.error("--child requires an empty disposable --child-home")
+        if not __debug__:
+            parser.error("Compatibility checks require Python assertions")
+        if args.identity_candidate and not (args.expected_checkout and args.require_run_identity):
+            parser.error("A patch trial requires a selected Hermes checkout and identity verification")
         if args.hermes_root:
             sys.path.insert(0, str(args.hermes_root.resolve()))
         # Select the real installation's dependencies before isolating test state.
@@ -427,7 +463,15 @@ def main():
         from hermes_constants import set_hermes_home_override
         set_hermes_home_override(home)
         os.chdir(home)
-        asyncio.run(exercise(require_run_identity=args.require_run_identity))
+        expected = {}
+        if args.expected_checkout:
+            sys.dont_write_bytecode = True
+            sys.pycache_prefix = str(home / "probe-cache")
+            expected = _select_gateway(args.expected_checkout, args.identity_candidate)
+        asyncio.run(exercise(require_run_identity=args.require_run_identity, require_classic=args.require_classic))
+        _verify_gateway(expected)
+        if expected and args.require_run_identity:
+            (home / ".hfp-identity-verified").touch(exist_ok=False)
         return
     if not args.hermes and (not args.hermes_root or not (args.hermes_root / "persistence_assembly.py").is_file()):
         parser.error("provide --hermes launcher or --hermes-root source checkout")
@@ -435,6 +479,7 @@ def main():
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(Path.home()),
+            "HERMES_DISABLE_LAZY_INSTALLS": "1",
             "HF_HUB_OFFLINE": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
@@ -443,6 +488,8 @@ def main():
         arguments = ["--child", "--child-home", directory]
         if args.require_run_identity:
             arguments.append("--require-run-identity")
+        if args.require_classic:
+            arguments.append("--require-classic")
         if args.hermes_root:
             arguments += ["--hermes-root", str(args.hermes_root.resolve())]
         if args.hermes:

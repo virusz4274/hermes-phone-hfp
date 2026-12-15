@@ -22,7 +22,7 @@ async def exercise(home, bridge, adapter, app):
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.session_authority import SessionAuthority, admission_row
-    from gateway.session_api_turn import admit_api_turn, current_api_request_id
+    from gateway.session_api_turn import admit_api_turn
     from gateway.session_contract import SessionRef
     from gateway.session_ingress import execute_admission
     from gateway.session_results import execution_result, finish_result
@@ -33,7 +33,12 @@ async def exercise(home, bridge, adapter, app):
     from persistence.conversation.lineage import CompressionChild
     from persistence_assembly import open_persistence, profile_scope
     from tools.approval_context import set_current_session_key, reset_current_session_key
+    from hfp_mcp.hermes_compat import exact_run_reader
     from hfp_mcp.hermes_sessions import create as create_session
+
+    read_identity = exact_run_reader()
+    if read_identity is None:
+        raise AssertionError("Canonical request identity requires a native exact accessor")
 
     helper = runpy.run_path(str(Path(__file__).with_name("check_foreground.py")))
     request, middleware_request = helper["request"], helper["middleware_request"]
@@ -63,13 +68,13 @@ async def exercise(home, bridge, adapter, app):
     def observer(kind):
         def receive(**kwargs):
             observations.append((kind, str(kwargs.get("session_id") or ""),
-                                 current_api_request_id(), kwargs.get("turn_id")))
+                                 read_identity(), kwargs.get("turn_id")))
         return receive
     handles = [context.register_hook("pre_llm_call", observer("llm")),
                context.register_hook("pre_tool_call", observer("tool"))]
 
     def observe(session, expected, identity, *, parent="", tool_name="terminal"):
-        assert current_api_request_id() == identity
+        assert read_identity() == identity
         turn = "identity-observation-" + uuid.uuid4().hex
         agent = SimpleNamespace(session_id=session, model="compat/model", platform="api_server",
                                 _parent_session_id=parent, _user_id="api", _persist_disabled=False,
@@ -113,7 +118,7 @@ async def exercise(home, bridge, adapter, app):
         return run_id
 
     async def handle(event):
-        await callbacks[current_api_request_id()](event)
+        await callbacks[read_identity()](event)
         execution_result.get()["result"] = {"final_response": "Synthetic identity observation", "messages": []}
         return "Synthetic identity observation"
     runner._handle_message = handle
@@ -138,11 +143,11 @@ async def exercise(home, bridge, adapter, app):
             waiter = authority.waiters.pop(row["admission_id"], None)
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
-        assert current_api_request_id() is None
+        assert read_identity() is None
 
     try:
         with bind_profile_scope(home, hydrate_secrets=False):
-            assert current_api_request_id() is None
+            assert read_identity() is None
             first_binding = binding()
             conversation = uuid.uuid4().hex
             root = managed(first_binding, conversation=conversation)
@@ -214,7 +219,7 @@ async def exercise(home, bridge, adapter, app):
                 user_message="run_spoofed", conversation_history=[],
                 relay_metadata={"admitted_request_id": second_id, "run_id": second_id})
             async def ordinary(event):
-                assert current_api_request_id() == chat_id
+                assert read_identity() == chat_id
                 observe(root, "blocked", chat_id)
             await execute(ordinary_root, chat_id, ordinary)
 
@@ -351,7 +356,7 @@ async def exercise(home, bridge, adapter, app):
             store.revoke(other_binding)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            assert task.cancelled() and current_api_request_id() is None
+            assert task.cancelled() and read_identity() is None
             cancelled_release.set()
             await asyncio.gather(*workers)
 

@@ -25,11 +25,12 @@ Incoming WhatsApp voice calls have also been verified over HFP on a Samsung Gala
 S26 Ultra. See [call-type verification](docs/compatibility.md#call-type-verification)
 for the tested setup and scope.
 
-The current Hermes target supports Gemini conversation, notes/history, native
-scheduling, and foreground `ask_hermes` actions while you stay on the call.
+With a compatible Hermes installation you can use Gemini conversation, notes,
+native scheduling and foreground `ask_hermes` actions while you stay on the call.
 Background tasks, classic voice, and agent follow-up decisions require exact
-run identity. An optional, tested [install/update patch](docs/maintenance.md#optional-hermes-run-identity-patch)
-supplies it on the supported Hermes revision; upstream adoption remains COMPAT-02.
+run identity. The [optional patch](docs/maintenance.md#optional-hermes-run-identity-patch)
+uses a compatible Hermes API when available or adds the missing capability
+when the source matches. Both paths require isolated execution checks.
 See [current feature availability](docs/compatibility.md#deferred-run-identity).
 
 ## Frequently asked questions
@@ -77,8 +78,8 @@ hardware checks on your setup. See [compatibility](docs/compatibility.md) and
 ### Can I schedule AI phone calls and retry missed callbacks?
 
 Yes. Hermes can schedule calls and callbacks, and configurable retry delays can
-make further attempts when a call is missed. Some agent-based follow-up decisions
-require the optional Hermes identity patch; deterministic retries do not. See
+make further attempts when a call is missed. Agent-based follow-up decisions
+require exact run identity. Deterministic retries work without it. See
 [call workflows](docs/hermes-call-workflows.md) and
 [feature availability](docs/compatibility.md#deferred-run-identity).
 
@@ -91,13 +92,20 @@ limited by the route and normal approval rules. See
 
 ## Install and manage Hermes Phone
 
-HFP configuration lives in `~/.config/hfp-mcp/`: `.env` holds credentials and
-runtime settings; `routing.yaml` holds caller routes and permissions.
-**Breaking clean-install requirement:** older installations must clear their HFP
-configuration and data with a full reset, then install and configure again.
-Moving files or using `--keep-config` cannot cross this boundary. There is no
-legacy fallback or automatic migration. Follow
-[the clean-install steps](docs/maintenance.md#clean-install-boundary).
+**Already installed?** Run `hfp-mcp update --check`. When it reports that the
+update is ready, run `hfp-mcp update`. You can skip commits. The updater works
+out which steps are needed, preserves ordinary settings and stops if you need
+to make a backup or intervene. It never resets an installation automatically.
+See [Updating Hermes Phone](docs/upgrades.md) for backup, recovery and agent
+instructions.
+
+Existing generation-1 installations can adopt migration tracking without
+resetting or converting data. Only installations predating that generation
+need [the legacy clean-install procedure](docs/maintenance.md#clean-install-boundary).
+
+**New installation?** HFP configuration lives in `~/.config/hfp-mcp/`.
+`.env` holds credentials and runtime settings. `routing.yaml` holds caller
+routes and permissions.
 
 From a checkout of the newest version, run initial setup as your normal user:
 
@@ -122,12 +130,15 @@ hfp-mcp update --patch-hermes
 ```
 
 For fresh combined setup, add `--patch-hermes` to the install command above.
-With no previous opt-in, omitting it leaves Hermes unpatched. After opting in,
-normal HFP updates remember the choice and maintain the patch. Foreground
-`ask_hermes` works without it; background/parallel tasks, classic voice and agent
-follow-up decisions need exact identity in the current integration. See
+With no previous opt-in, omitting it leaves Hermes core unchanged. HFP updates
+remember the choice. A new Hermes commit needs no entry in a version list.
+
+**After a separate Hermes update**, run `hfp-mcp update --check`, then
+`hfp-mcp update` when ready. Only the second command can reapply a remembered
+patch and verify it. If the checks fail, follow the reported instructions.
+Keep your data and patch selection. See
 [patch maintenance](docs/maintenance.md#optional-hermes-run-identity-patch)
-for configuration-preserving updates, revision guards and removal.
+for configuration-preserving updates, local changes and removal.
 
 | Command | Purpose |
 | --- | --- |
@@ -139,7 +150,8 @@ for configuration-preserving updates, revision guards and removal.
 | `hfp-mcp disable` | Stop HFP, pause owned phone work, restore normal Bluetooth audio and keep saved data |
 | `hfp-mcp enable` | Reclaim HFP and resume only unchanged, authorized future work paused by this CLI |
 | `hfp-mcp restart` | Restart an enabled daemon after configuration changes |
-| `hfp-mcp update` | Pull the current tracked Git branch and update the matched daemon/plugin pair |
+| `hfp-mcp update --check [--json]` | Preview the tracked update, required migrations and next action |
+| `hfp-mcp update [--json]` | Update the matched daemon and plugin, applying eligible migrations |
 | `hfp-mcp reset --check` / `--apply` | Preview/apply destructive cleanup for a fresh installation |
 | `hfp-mcp uninstall --check` / `--apply` | Remove integration and owned host overrides; retain saved configuration/history |
 | `hfp-mcp uninstall --apply --purge` | Also delete saved HFP credentials, configuration and history |
@@ -161,19 +173,27 @@ Updates follow the current branch's upstream, whether `main`, `development` or
 another tracked branch. Dirty, detached, untracked or diverged checkouts refuse
 source synchronization; nothing is force-reset or automatically stashed. Use
 `hfp-mcp update --no-pull` to install the selected checkout for local development,
-offline repair or source-archive installations. `update --check` does not fetch
-or change services.
+offline repair or source-archive installations. `update --check` may fetch into a
+temporary Git repository to inspect the target. It leaves your checkout,
+installed services and data unchanged. Use `--check --no-pull` for local checks.
 
 <a id="upgrading-an-old-installation-reset-and-reinstall"></a>
 
 ### Reset for a fresh installation
 
-From the updated source checkout, preview and apply the full reset before
-installing. Do not use `--keep-config` for this breaking upgrade. The source
-dispatcher works even when the old global command is missing:
+**For installations that require a full reset only.** First
+[back up the data you need](docs/maintenance.md#backups). From the updated
+source checkout, preview the deletion. The source dispatcher works even when
+the old global command is missing.
 
 ```bash
 python3 setup/cli.py reset --check
+```
+
+If you accept the loss of HFP data, apply the reset and install again. A
+generation change requires clearing the configuration too.
+
+```bash
 python3 setup/cli.py reset --apply
 python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)" --check
 python3 setup/cli.py install --with-gemini --hermes-home "$HOME/.hermes" --hermes "$(command -v hermes)"

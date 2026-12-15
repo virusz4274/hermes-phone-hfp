@@ -188,20 +188,20 @@ def test_update_preserves_disabled_state_and_install_is_explicit(checkout):
 
 def test_update_check_never_bootstraps_management(checkout, monkeypatch, current_installation):
     calls = []
-    monkeypatch.setattr(git_update, "inspect", lambda repo, **kw: calls.append(("source", kw)) or {"source_sync": "current"})
+    monkeypatch.setattr(git_update, "inspect_target", lambda repo, **kw: calls.append(("source", kw)) or {"source_sync": "current"})
     monkeypatch.setattr(update, "perform_update", lambda repo, **kw: calls.append(("backend", kw)))
     cli.update_command(checkout, SimpleNamespace(check=True, no_pull=False, python=None), ["update", "--check"])
-    assert calls == [("source", {"no_pull": False}), ("backend", {"python": None, "check": True})]
+    assert calls == [("source", {"no_pull": False}), ("backend", {"python": None, "check": True, "preview_source": {"source_sync": "current"}})]
     assert not management.state_path().parent.exists() and not management.launcher_path().exists()
 
 
 def test_update_keep_config_check_reaches_backend_without_state_writes(checkout, monkeypatch, current_installation):
     calls = []
-    monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: {"source_sync": "skipped"})
+    monkeypatch.setattr(git_update, "inspect_target", lambda *a, **kw: {"source_sync": "skipped"})
     monkeypatch.setattr(update, "perform_update", lambda repo, **kw: calls.append(kw))
     cli.update_command(checkout, SimpleNamespace(check=True, no_pull=True, python=None, keep_config=True),
                        ["update", "--check", "--no-pull", "--keep-config"])
-    assert calls == [{"python": None, "check": True, "keep_config": True}]
+    assert calls == [{"python": None, "check": True, "keep_config": True, "preview_source": {"source_sync": "skipped"}}]
     assert not management.state_path().parent.exists()
 
 
@@ -223,7 +223,7 @@ def test_update_keep_config_survives_validated_dispatcher_restart(checkout, monk
 @pytest.mark.parametrize("preview", [False, True])
 def test_update_patch_choice_reaches_backend_after_dispatch(checkout, monkeypatch, preview, current_installation):
     calls = []
-    monkeypatch.setattr(git_update, "inspect", lambda *a, **kw: {"source_sync": "skipped"})
+    monkeypatch.setattr(git_update, "inspect_target", lambda *a, **kw: {"source_sync": "skipped"})
     def backend(repo, **kw):
         calls.append(kw)
         if "inherited_lock_fd" in kw:
@@ -232,7 +232,7 @@ def test_update_patch_choice_reaches_backend_after_dispatch(checkout, monkeypatc
     args = SimpleNamespace(check=preview, no_pull=True, python=None, patch_hermes=True)
     if preview:
         cli.update_command(checkout, args, ["update", "--check", "--no-pull", "--patch-hermes"])
-        assert calls == [{"python": None, "check": True, "patch_hermes": True}]
+        assert calls == [{"python": None, "check": True, "patch_hermes": True, "preview_source": {"source_sync": "skipped"}}]
     else:
         with runtime.update_lock(checkout) as lock:
             descriptor = os.dup(lock.fileno())
@@ -290,7 +290,7 @@ def test_old_public_update_refuses_before_source_inspection_or_lock(checkout, mo
     monkeypatch.setattr(runtime, "read_installation", lambda repo: (repo / ".venv-old", {"format": 1}))
     def forbidden(*args, **kwargs):
         pytest.fail("old installation reached source synchronization or update")
-    monkeypatch.setattr(git_update, "inspect", forbidden)
+    monkeypatch.setattr(git_update, "inspect_target", forbidden)
     monkeypatch.setattr(git_update, "synchronize", forbidden)
     monkeypatch.setattr(update, "perform_update", forbidden)
     args = SimpleNamespace(check=preview, no_pull=False, python=None, keep_config=keep_config, patch_hermes=True)

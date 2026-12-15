@@ -2,12 +2,15 @@
 """Stable Hermes Phone host command; runtime recovery never imports daemon dependencies."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
 import pwd
 import runpy
+import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 
@@ -90,7 +93,9 @@ def management_location(repo):
 
 
 def runtime_command(repo, argv):
-    from setup import runtime
+    from setup import management, runtime
+    if (management.read_state() or {}).get("upgrade", {}).get("phase") in ("backup", "migrating"):
+        raise ValueError("Phone data is paused for migration. Inspect hfp-mcp status.")
     try:
         environment, _ = runtime.read_installation(repo)
     except (OSError, ValueError):
@@ -141,12 +146,27 @@ def install(repo, args):
         print('Installed ~/.local/bin/hfp-mcp. Add it to PATH: export PATH="$HOME/.local/bin:$PATH"')
 
 
+def _target_blocker(error, revision, *, remote):
+    report = error.report
+    report["target_commit"] = revision
+    if remote and report["state"] in ("reset_required", "reset_keep_config"):
+        report["next_action"] = (
+            "Before any reset, fast-forward the HFP checkout to the reviewed revision "
+            f"{revision} and run hfp-mcp update --check --no-pull for local instructions."
+        )
+
+
 def update_command(repo, args, argv):
-    from setup import git_update, management, runtime, update
-    runtime.require_current_installation(runtime.read_installation(repo)[1])
+    from setup import git_update, management, runtime, update, upgrades
+    record = runtime.read_installation(repo)[1]
+    runtime.require_current_installation(record)
     preservation = {"keep_config": True} if getattr(args, "keep_config", False) else {}
     if getattr(args, "patch_hermes", False):
         preservation["patch_hermes"] = True
+    for name in ("prepare_backup", "backup_confirmed", "cancel_backup"):
+        option = getattr(args, name, None)
+        if option is not None and option is not False:
+            preservation[name] = option
     resume = os.environ.pop(RESUME_ENV, None)
     if resume is not None:
         try:
@@ -164,13 +184,36 @@ def update_command(repo, args, argv):
             os.close(descriptor)
             raise
         return update.perform_update(repo, python=args.python, inherited_lock_fd=descriptor, **preservation)
+    saved = management.read_state() or {}
     if args.check:
-        source = git_update.inspect(repo, no_pull=args.no_pull)
+        source = git_update.inspect_target(repo, no_pull=args.no_pull or bool(saved.get("upgrade")))
         print("Source:", source["source_sync"])
-        return update.perform_update(repo, python=args.python, check=True, **preservation)
+        try:
+            report = update.perform_update(repo, python=args.python, check=True, preview_source=source, **preservation)
+        except upgrades.Blocked as exc:
+            _target_blocker(exc, source["target"], remote=source["head"] != source["target"])
+            raise
+        if source["source_sync"] == "skipped" and source.get("target"):
+            report["target_dirty"] = _identity_helpers()["source_identity"](repo)["dirty"]
+        return report
+    if saved.get("upgrade") or "backup_confirmed" in preservation or "cancel_backup" in preservation:
+        # Never fetch a newer branch tip while completing a pinned transaction.
+        return update.perform_update(repo, python=args.python, **preservation)
     with runtime.update_lock(repo) as lock:
         management.validate_launcher(repo)
-        source = git_update.synchronize(repo, no_pull=args.no_pull)
+        saved = management.read_state() or {}
+        record = runtime.read_installation(repo)[1]
+        if saved.get("upgrade") or saved.get("operation") and saved["operation"].get("action") != "update":
+            raise ValueError("A lifecycle operation is pending. Inspect hfp-mcp status and retry.")
+
+        def check_target(revision, text):
+            try:
+                upgrades.plan(record, saved, upgrades.parse_manifest(text), keep_config=getattr(args, "keep_config", False))
+            except upgrades.Blocked as exc:
+                _target_blocker(exc, revision, remote=revision != git_update.head(repo))
+                raise
+
+        source = git_update.synchronize(repo, no_pull=args.no_pull, check_target=check_target)
         print("Source:", source["source_sync"], flush=True)
         environment = {**os.environ, RESUME_ENV: json.dumps({"fd": lock.fileno(), "repo": str(repo), "source": source})}
         os.set_inheritable(lock.fileno(), True)
@@ -180,18 +223,76 @@ def update_command(repo, args, argv):
             os.set_inheritable(lock.fileno(), False)
 
 
+def update_result(repo, args, argv):
+    """Reserve stdout for a single JSON document through the Git re-exec."""
+    from setup import runtime, upgrades
+    installed = None
+    try:
+        management_location(repo)
+        installed = recorded_identity(runtime.read_installation(repo)[1])["commit"]
+        with redirect_stdout(sys.stderr if args.json else sys.stdout):
+            result = update_command(repo, args, argv)
+        ok = result["state"] in ("ready", "complete", "cancelled") or (
+            args.prepare_backup and result["state"] == "awaiting_backup")
+    except upgrades.Blocked as exc:
+        result, ok = exc.report, False
+    except sqlite3.Error:
+        result = {"state": "blocked", "message": "Could not read the saved phone databases.",
+                  "next_action": "Check database access and integrity before retrying. Do not reset."}
+        ok = False
+    except (ValueError, OSError, ImportError, KeyError, TypeError, AttributeError, RuntimeError,
+            subprocess.SubprocessError) as exc:
+        message = (str(exc) if isinstance(exc, ValueError) else
+                   "Upgrade could not finish. Inspect local installation and service diagnostics.")
+        result = {"state": "blocked", "message": message, "next_action": "Run hfp-mcp status for recovery steps."}
+        ok = False
+    if result.get("next_action") and result["state"] in (
+            "ready", "backup_required", "awaiting_backup", "backup_changed", "interrupted"):
+        options = [flag for active, flag in ((args.no_pull, "--no-pull"), (args.keep_config, "--keep-config"),
+                                             (args.patch_hermes, "--patch-hermes")) if active]
+        if args.python:
+            options.extend(["--python", args.python])
+        if options:
+            result["next_action"] = result["next_action"].replace(
+                "hfp-mcp update", shlex.join(["hfp-mcp", "update", *options]))
+    if args.json:
+        print(json.dumps({"schema_version": 1, "installed_commit": installed, "ok": ok, **result}, indent=2))
+    else:
+        print("Upgrade:", result["state"].replace("_", " "))
+        if installed:
+            print("Installed commit before update:", installed[:12])
+        if result.get("target_commit"):
+            print("Target commit:", result["target_commit"][:12] + (" (local changes)" if result.get("target_dirty") else ""))
+        if "target_level" in result:
+            print(f"Migration level: {result['from_level']} -> {result['target_level']}")
+        if result.get("message"):
+            print(result["message"])
+        for step in result.get("steps", []):
+            print(f"  {step['id']}. {step['summary']} ({step['kind']})")
+        if result.get("backup_paths"):
+            print("Back up these paths together while the services are stopped:")
+            for path in result["backup_paths"]:
+                print(" ", path)
+        if result.get("next_action"):
+            print("Next:", result["next_action"])
+    return 0 if ok else 1
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     grammar = parser()
     args = grammar.parse_args(argv)
     if os.geteuid() == 0:
         grammar.error("Run hfp-mcp as the service user; it requests privilege only for host changes")
+    if args.command == "update":
+        return update_result(REPO, args, argv)
     try:
         management_location(REPO)
         if args.command == "install":
             install(REPO, args)
-        elif args.command == "update":
-            update_command(REPO, args, argv)
+        elif args.command == "doctor":
+            from setup import status
+            return status.doctor(REPO, argv)
         elif args.command == "status":
             from setup import status
             return status.main(["--json"] if args.json else [], repo=REPO)

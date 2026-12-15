@@ -281,6 +281,8 @@ def _disable_recovery(state, plan):
 
 
 def _validate_action(repo, state, action, *, purge=False, keep_config=False):
+    if state.get("upgrade") and (action in {"enable", "restart"} or keep_config):
+        raise ValueError("Finish the pending upgrade before enabling, restarting or keeping configuration.")
     if keep_config and action != "reset":
         raise ValueError("--keep-config is supported only for reset")
     existing = state.get("operation") or {}
@@ -446,6 +448,7 @@ def perform(repo, action, *, check=False, purge=False, keep_config=False, home=N
             _phase(state, "restoring-gateways")
             for profile in op["previous_gateways"]:
                 gateway_action(profile, state["hermes_launcher"], "start")
+            state.pop("upgrade", None)
             _finish(state, "not-installed" if action == "reset" else "uninstalled", paused_profiles=[])
             if action == "uninstall":
                 management.remove_launcher(repo)
@@ -485,9 +488,10 @@ def perform(repo, action, *, check=False, purge=False, keep_config=False, home=N
 def pause_for_update(repo, record):
     """Called under the updater's lock immediately before its guarded cutover."""
     repo, state = installation_state(repo, record.get("hermes_home"), record.get("hermes_launcher"))
-    if state["mode"] != "enabled":
-        return state
     with management.gate.exclusive_admission():
+        # Drain standalone writers even if call admission was already disabled.
+        if state["mode"] != "enabled":
+            return state
         plan = inventory(repo, state)
         operation = state.get("operation") or {"action": "update"}
         operation.setdefault("id", uuid.uuid4().hex)
@@ -526,7 +530,7 @@ def finish_update(repo, record):
     for paused in op.get("pause_results", []):
         info = reset.profile_inventory(Path(paused["home"]))
         profiles.append({**info, **paused, "inventory": info})
-    final = {**state, "admissions_closed": False, "operation": None,
+    final = {**management.commit_upgrade(state), "admissions_closed": False, "operation": None,
              "last_operation": {"id": op.get("id"), "action": "update", "complete": True}}
     if state.get("hermes_home"):
         return native_call(repo, state["hermes_home"], state["hermes_launcher"], "resume_batch",

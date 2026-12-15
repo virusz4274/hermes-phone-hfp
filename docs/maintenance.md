@@ -20,7 +20,10 @@ changes request `sudo` access.
 | `hfp-mcp disable [--check]` | Pause owned future work, stop/disable HFP and restore normal Bluetooth audio; keep data |
 | `hfp-mcp enable [--check]` | Restore HFP audio ownership and service; resume only eligible jobs paused by this installation |
 | `hfp-mcp restart [--check]` | Restart an enabled, idle daemon after configuration changes |
-| `hfp-mcp update [--check] [--no-pull] [--keep-config] [--patch-hermes] [--python …]` | Synchronize the current tracked Git branch and rebuild the daemon/plugin together |
+| `hfp-mcp update [--check] [--json] [--no-pull] [--keep-config] [--patch-hermes] [--python …]` | Preview or run a tracked branch update, including any migration steps |
+| `hfp-mcp update --prepare-backup` | Pause safely and list what the operator must back up before migration |
+| `hfp-mcp update --backup-confirmed <operation-id>` | Continue this update after making and checking the backup |
+| `hfp-mcp update --cancel-backup` | Close a pending backup window before migration begins |
 | `hfp-mcp reset [--apply]` | Preview by default; apply deletes HFP configuration, credentials, state and installation, restores audio, and keeps the launcher for reinstall |
 | `hfp-mcp uninstall [--apply] [--purge]` | Preview by default; apply removes installation and future automation, keeping saved HFP data unless `--purge` is selected |
 
@@ -31,8 +34,9 @@ reports observations, and `doctor` checks software prerequisites; neither proves
 that a provider accepts its credentials or that a live call has working audio.
 
 Fresh setup uses `python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes`.
-Older installations must use the [full reset and clean install](#clean-install-boundary),
-including when the global launcher is missing. Source scripts remain available
+Installations predating generation 1 must use the [full reset and clean install](#clean-install-boundary).
+The absence of a global launcher alone does not imply a reset. From the
+recorded checkout use `python3 setup/cli.py update --check`. Source scripts remain available
 for advanced use. `setup/update.py`
 uses the unified update dispatcher; `setup/install_hermes.py` publishes only the
 plugin through Hermes PM and does not restart the gateway.
@@ -48,25 +52,33 @@ ownership; remote/custom layouts require separate management.
 
 ## Updating an installation
 
-This procedure applies to installations created after the clean-install boundary.
-The updater rejects older or unrecognized installation records before changing
-services or data, including with `--keep-config`. It does not reset them
-automatically. Complete [the full reset and fresh setup](#clean-install-boundary)
-first; subsequent supported updates retain normal configuration and history.
+Start with the [upgrade guide](upgrades.md). The first update that records a
+migration level adopts valid generation-1 installations at level zero. It
+requires no data conversion. Earlier generations still require a
+[full reset and fresh setup](#clean-install-boundary). A newer or conflicting
+migration history needs the correct source revision. The updater never
+resets data automatically.
 
 1. Finish active calls and native phone work. Commit or otherwise preserve local
    source changes. `hfp-mcp update --check` performs read-only source, layout,
-   interpreter, native-binding, dependency and configuration checks.
+   interpreter, native-binding, dependency and configuration checks. It can
+   fetch a missing target into a temporary Git repository to read the upgrade
+   registry. It leaves local refs and files alone. Use `--check --no-pull`
+   for the selected checkout only.
 2. Run `hfp-mcp update` as the service user. It requires a clean tracked branch,
    fetches its upstream and permits only a fast-forward. It never switches
    branches, discards commits, stashes edits or upgrades the Hermes revision. The
    optional identity patch below can modify its verified source files. Use
    `--no-pull` to build an explicitly selected local revision, for offline repair
-   or development. `--check` does not fetch or build anything.
+   or development. A preview does not build or execute downloaded code.
+   Follow the reported action if an update needs manual intervention or an
+   [operator backup](upgrades.md#operator-backups).
 3. The updater builds a non-editable replacement wheel in its final
    `.venv-<id>` directory before cutover. It closes admission, snapshots and pauses
-   owned jobs, uses Hermes's normal gateway stop guard, publishes the matching
-   plugin through PM and atomically switches the `.venv` symlink.
+   owned jobs and uses Hermes's normal gateway stop guard. Where an automatic
+   conversion is required, it waits for backup confirmation and verifies the changes
+   before publishing the matching plugin through PM and atomically switching
+   the `.venv` symlink.
 4. Previously running services are restarted. The original enabled/disabled mode
    is preserved. Liveness is checked before reopening admission. Only unchanged,
    authorized, strictly future jobs paused by this operation can resume; missed,
@@ -74,7 +86,8 @@ first; subsequent supported updates retain normal configuration and history.
 5. Check `hfp-mcp status`, `hfp-mcp doctor` and the relevant
    [hardware acceptance checks](phone-routing.md#hardware-acceptance).
 
-The venv's `hfp-install.json` records the clean-install baseline, host Python,
+The venv's `hfp-install.json` records the installation generation, migration
+level and history digest, host Python,
 selected extras, Hermes home and launcher, management-state location, source
 revision and wheel hash. Supported updates
 retain configuration and Gemini selection. They do not run apt or restart
@@ -87,15 +100,17 @@ For an update that must leave environment and routing files unchanged, use
 `hfp-mcp update --keep-config` (add `--no-pull` to use the current checkout).
 This first requires existing consistent routing selections and management-file
 pins, skips environment synchronization, and preserves those files during plugin
-publication. Preview with `--check`; retry an unfinished update with the same
-`--keep-config` choice.
+publication. The updater refuses this option if a pending migration must
+change configuration. Preview with `--check` and retry an unfinished update
+with the same `--keep-config` choice.
 
 ### Optional Hermes run-identity patch
 
-Foreground `ask_hermes` works without a core patch. The current integration uses
-the bundled repair for exact identity in background/reusable-session tasks,
-classic voice and agent follow-up decisions. Caller permissions, feature opt-ins
-and provider prerequisites still apply.
+Foreground `ask_hermes` works without a core patch. Background tasks, reusable
+sessions, classic voice and agent follow-up decisions require exact run
+identity. With `--patch-hermes`, HFP verifies that capability and can add it
+if Hermes lacks it. Caller permissions, feature opt-ins and provider
+prerequisites still apply.
 
 On an installation created after the clean-install boundary, preview and apply
 the opt-in as the service user:
@@ -127,21 +142,28 @@ ownership are recorded separately from daemon environments, by default under
 management-state location). `--check` reads the plan but does not patch, build,
 restart services, run the native proof or save consent.
 
-The installer accepts only tested source bytes, refuses overlapping edits and
-verifies real native execution/hook identity before restarting services. An
-unsupported or changed target is refused; it never stashes user work or applies
-a fuzzy patch. Application and native verification occur after plugin publication
-while the affected gateways are stopped. There is no startup or background
-patcher. Before cutover, preparation failures leave the current services selected;
-later failures use the [operation recovery rules](#failure-recovery). Retry with
-the same effective patch and `--keep-config` choices.
+HFP checks the actual Hermes checkout. A new commit can qualify without an
+HFP code change. If Hermes already supplies a compatible identity API, HFP
+tests it in place. Otherwise the bundled patch must match the exact source
+context around both edits. HFP stops if the match is unsafe or local edits
+overlap the repair. It never stashes user changes or touches existing stashes.
+Review the reported files and preserve local work before retrying. See
+[how compatibility is verified](compatibility.md#optional-exact-identity-repair).
 
-HFP does not intercept a separate `hermes update`. That operation may replace
-the core files; afterwards explicitly run `hfp-mcp update --check`, then
-`hfp-mcp update` to revalidate and maintain a remembered patch. A new Hermes
-revision must be supported by HFP before the bundled repair can be applied;
-updates do not automatically support arbitrary future revisions. User stashes
-are neither popped nor dropped.
+During the actual install or update, HFP publishes the plugin and checks real
+Hermes execution in a disposable home while the affected gateways are stopped.
+It tests a proposed repair before changing the checkout and again after
+writing it. The installed API must pass the identity checks before restart,
+including when Hermes supplies it directly. A local classic route or fallback
+also requires ffmpeg and the Hermes speech adapters. A failure stops the
+update. Follow the [recovery instructions](#failure-recovery) and retry
+with the same effective patch and `--keep-config` choices.
+
+**After running `hermes update` separately**, run `hfp-mcp update --check`,
+then `hfp-mcp update` when ready. Hermes may have replaced the patched files.
+HFP remembers consent and rechecks the new checkout during the requested
+update. A Hermes upgrade, service startup, status check or doctor check never
+triggers automatic patching.
 
 Reset/uninstall clears this installation's opt-in and reverses only matching
 HFP-owned patch bytes after the gateways stop. An externally applied or upstream
@@ -151,10 +173,8 @@ Overlapping edits stop removal and retain the ownership record for review.
 There is no separate patch-only opt-out command; reset/uninstall have the data
 effects described [below](#disable-reset-and-removal).
 
-Keep the verified repair until HFP adopts and qualifies a supported upstream
-identity API. A Hermes upgrade or PR merge alone does not switch the plugin to
-the proposed API or retire its owned patch. See
-[upstream status](compatibility.md#upstream-identity-api-status).
+The [proposed upstream API](compatibility.md#upstream-identity-api-status)
+uses a different interface. A PR merge alone cannot establish compatibility.
 
 ### Changing daemon Python
 
@@ -228,7 +248,10 @@ without the removed plugin; an already stopped gateway stays stopped.
 Unfinished operations retain a private journal under `~/.local/state/hfp-mcp-management/`
 (or the recorded state location). Preparation leaves the selected environment
 intact. After cutover, failures leave admission closed and affected services
-stopped. Resolve the reported blocker and retry the same command. Paused-job
+stopped. Use `hfp-mcp status` and `hfp-mcp update --check` for the next action.
+After migration starts, resolve the blocker and retry `hfp-mcp update` with
+the original options. Keep the pinned checkout and profiles unchanged. See
+[interrupted updates](upgrades.md#interrupted-updates) for details. Paused-job
 snapshots survive retries, including a lost native response. After an unfinished
 install/update/enable/restart, `hfp-mcp disable` can also close the installation
 safely while retaining the original pause identities. A reset/uninstall preview
@@ -272,19 +295,24 @@ The standard layout is:
   routing.yaml  # Caller routes, policies and other supported YAML settings
 ```
 
-**This breaking change requires a full reset and clean installation.** The
-updater checks the installation's clean-install marker and refuses older or
-missing markers, including with `--keep-config`, before changing services or
-HFP data. Renaming files, copying old databases, or reinstalling only the plugin
-does not satisfy this requirement. There is no runtime legacy fallback or
-automatic migration.
+**This legacy procedure is only for a required full reset.** Generation 1
+introduced the clean-install marker. The updater refuses an older generation
+or a missing marker before changing services or HFP data. There is no
+automatic migration across this boundary. Renaming files, copying old
+databases and reinstalling just the plugin cannot cross it. A valid
+generation-1 record that lacks the newer migration fields is supported.
 
-Run these commands as the service user from the updated source checkout. Finish
-calls and native phone work first; the normal activity and ownership guards
-still apply. Preview the deletion before applying it:
+Run these commands as the service user from the updated source checkout.
+Finish calls and native phone work, [back up your data](#backups) and
+preview what will be deleted.
 
 ```bash
 python3 setup/cli.py reset --hermes-home ~/.hermes --check
+```
+
+If you accept the data loss, apply the reset and install again.
+
+```bash
 python3 setup/cli.py reset --hermes-home ~/.hermes --apply
 python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes --check
 python3 setup/cli.py install --with-gemini --hermes-home ~/.hermes
@@ -343,6 +371,12 @@ records still supply their recorded commit; missing identity stays unknown.
 Package versions remain available in JSON/metadata for tools. API, configuration
 and database schema versions retain their compatibility role.
 
+The migration level counts completed steps within the installation
+generation. A digest of those steps distinguishes histories that reuse
+the same numbers for different changes. The private management journal
+records progress during an update, including across a change of venv.
+See [the migration contract](upgrades.md#authoring-an-upgrade).
+
 The installation record takes identity from the built wheel. Combined installers
 and updates require portable plugin staging to match it, and refuse source changes
 during preparation. Keep the daemon and Hermes plugin together. No tag creation,
@@ -373,6 +407,11 @@ package version alone is insufficient. No guest route or owner-access grant is
 created automatically.
 
 ## Backups
+
+When the updater requests a backup, use the
+[operator backup procedure](upgrades.md#operator-backups). You make and
+retain that backup. The automatic installation copies below cover only
+parts of the system.
 
 The Hermes installer automatically backs up replaced plugin files and `config.yaml` under `<Hermes home>/hfp-phone-backups/<timestamp>/`. That directory is outside plugin discovery. The Bluetooth installer separately backs up its host configuration and daemon environment under `/var/lib/hfp-mcp/backups/`.
 

@@ -41,6 +41,9 @@ def contents(root):
 def deployment(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
+    registry = repo / "src/hfp_mcp/upgrades.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text('{"format":1,"epoch":1,"steps":[]}')
     (repo / "setup").mkdir()
     (repo / "setup/cli.py").write_text("# disposable host dispatcher\n")
     (repo / "pyproject.toml").write_text('[project]\nname = "hfp-mcp"\n')
@@ -55,6 +58,9 @@ def deployment(tmp_path, monkeypatch):
     home.mkdir()
     (home / "config.yaml").write_text("model: keep\n")
     (home / ".env").write_text("TEST_SECRET=preserve\n")
+    (home / "plugins").mkdir()
+    (home / "plugins/.install-metadata.json").write_text(json.dumps({
+        "hfp-phone": {"installer": "hfp-mcp", "installation_epoch": 1}}))
     scripts = home / "scripts"
     scripts.mkdir()
     (scripts / "hfp-phone-job.py").write_text("# preserved scheduled job\n")
@@ -126,6 +132,8 @@ def deployment(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(command, 0)
 
     def probe(python, mode, **kwargs):
+        if mode == "migration-paths":
+            return {"standard": True}
         if mode == "idle":
             return {"idle": failure["step"] != "call", "tasks_unavailable": False}
         return {"ok": True}
@@ -138,7 +146,7 @@ def deployment(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "check_dependencies", lambda *a, **kw: None)
     monkeypatch.setattr(runtime, "wheel_identity", lambda _: {
         "format": 1, "version": "0.1.2.dev1+g" + "b" * 40,
-        "commit": "b" * 40, "dirty": False, "source": "git", "content_digest": "c" * 64,
+        "commit": "b" * 40, "dirty": False, "source": "git", "content_digest": runtime.identity_helpers()["content_digest"](repo),
     })
     monkeypatch.setattr(runtime, "app_probe", probe)
     monkeypatch.setattr(runtime, "service_state", lambda unit: states[unit])
@@ -196,7 +204,8 @@ def test_old_installation_cannot_update_or_preserve_data_across_boundary(
     before = contents(repo), contents(home), contents(Path.home())
     monkeypatch.setattr(runtime, "probe_python", lambda *a, **kw: pytest.fail("old installation was probed"))
 
-    with pytest.raises(ValueError, match="full HFP reset and clean installation"):
+    expected = "clean installation" if epoch is None or type(epoch) is int and epoch == 0 else "Do not reset"
+    with pytest.raises(ValueError, match=expected):
         update.perform_update(repo, check=check, keep_config=keep_config)
 
     assert (contents(repo), contents(home), contents(Path.home())) == before
